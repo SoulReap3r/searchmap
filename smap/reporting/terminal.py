@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from rich import box
 from rich.console import Console
+from rich.padding import Padding
 from rich.table import Table
 from rich.text import Text
 
@@ -64,6 +65,18 @@ def _need_col(f, svc) -> str:
     return base
 
 
+_NOISE_PORTS = {5040, 7680}
+
+
+def _is_bare(svc: Service) -> bool:
+    """Service with nothing interesting — no findings, exploits, enum, or identity."""
+    if svc.findings or svc.exploits or svc.default_creds:
+        return False
+    if svc.fingerprints or svc.notes or svc.resolved_cpe:
+        return False
+    return not registry.protocol_key(svc)
+
+
 def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
            max_cves: int = 8, no_color: bool = False, verbose: bool = False) -> None:
     c = Console(no_color=no_color, highlight=False)
@@ -81,9 +94,25 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
         label = host.ip + (f"  {host.hostname}" if host.hostname else "") + (f"  ·  {host.os}" if host.os else "")
         c.print()
         c.rule(f"[bold bright_white]{label}[/]", style="blue")
-        seen_enum: set[str] = set()   # dedupe identical enum (e.g. SMB on 139 & 445)
-        for svc in sorted(host.services, key=_svc_rank, reverse=True):
+        seen_enum: set[str] = set()
+        sorted_svcs = sorted(host.services, key=_svc_rank, reverse=True)
+        bare = [s for s in sorted_svcs if _is_bare(s)]
+        rich_svcs = [s for s in sorted_svcs if not _is_bare(s)]
+        for svc in rich_svcs:
             _render_service(c, svc, policy, max_cves, verbose, seen_enum)
+        if bare:
+            ports = " · ".join(f"[cyan]{s.port}[/]/{s.name or '?'}" for s in bare)
+            c.print(f"\n    [dim]also open  {ports}[/]")
+            # An unnamed port is not nothing: it is the one nmap could not
+            # identify, and on a lab box that is often the way in. Say how to
+            # look at it. Ephemeral RPC ports and Windows background noise
+            # (5040 CDP, 7680 Delivery Optimisation) are skipped.
+            odd = [s for s in bare if s.port < 49152 and s.port not in _NOISE_PORTS]
+            if odd:
+                c.print("    [bold]unidentified[/] [dim]· banner-grab each, then searchsploit the product[/]")
+                for s in odd[:6]:
+                    c.print(f"    [cyan]{s.port:<6}[/] echo '' | nc -nvC {host.ip} {s.port}   ·   "
+                            f"curl -skL -m 5 http://{host.ip}:{s.port}/ | head -20")
 
     _summary(c, result, verbose=verbose)
 
@@ -134,28 +163,46 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
 
     if svc.exploits:
         c.print("\n    [bold]public exploits[/] [dim](product-level)[/]")
+        xt = Table(box=box.SIMPLE_HEAD, padding=(0, 1), show_edge=False,
+                   pad_edge=False, expand=True)
+        xt.add_column("EDB", style="green", no_wrap=True)
+        xt.add_column("title", no_wrap=True, overflow="ellipsis", ratio=1)
+        xt.add_column("inspect", style="dim", no_wrap=True)
         for e in svc.exploits[:4]:
-            line = Text("      • ")
-            line.append(f"EDB-{e.edb_id} ", style="green")
-            line.append(f"{e.title[:58]}", style="default")
-            line.append(f"   searchsploit -x {e.edb_id}", style="dim")
-            c.print(line)
+            xt.add_row(str(e.edb_id), e.title, f"searchsploit -x {e.edb_id}")
+        c.print(Padding(xt, (0, 0, 0, 4)))
 
     # enumeration — show each protocol's steps once per host (SMB on 139 & 445 is identical)
     steps = svc.enum_steps or registry.build_steps(svc, has_creds=False, lab=(policy.profile == "lab"))
+    # A protocol whose every step needs a credential (WinRM, RDP) used to render
+    # nothing at all, which read as "nothing to do here". Show those steps and
+    # say what they need - the credential is the next thing to find.
+    cred_only = False
+    if not steps and not svc.enum_steps:
+        steps = registry.build_steps(svc, has_creds=True, lab=(policy.profile == "lab"))
+        cred_only = bool(steps)
     if steps:
         key = registry.protocol_key(svc) or "generic"
         if key in seen_enum:
             c.print(f"\n    [dim]enumeration · {key} — same as above[/]")
         else:
             seen_enum.add(key)
-            c.print(f"\n    [bold]enumeration[/] [dim]· {key}[/]")
+            tag = "  [yellow](needs a credential - find one elsewhere first)[/]" if cred_only else ""
+            c.print(f"\n    [bold]enumeration[/] [dim]· {key}[/]{tag}")
+            et = Table(box=box.SIMPLE_HEAD, padding=(0, 1), show_edge=False,
+                       pad_edge=False, expand=True)
+            et.add_column("step", style="bright_white", no_wrap=True)
+            et.add_column("command", style="cyan", no_wrap=True,
+                          overflow="ellipsis", ratio=2)
+            if verbose:
+                et.add_column("look for", style="dim", no_wrap=True,
+                              overflow="ellipsis", ratio=1)
             for st in steps[:4]:
-                c.print(f"      • [bright_white]{st.what}[/]  [cyan]{st.command}[/]")
-                if st.why:
-                    c.print(f"        [dim]↳ {st.why}  —  look for: {st.look_for}[/]")
-    # NB: the actionable "start here" (prereq / searchsploit / nvd) now lives once,
-    # in the ATTACK SURFACE table at the end — no per-service duplicate.
+                row = [st.what, st.command]
+                if verbose:
+                    row.append(st.look_for)
+                et.add_row(*row)
+            c.print(Padding(et, (0, 0, 0, 4)))
 
 
 def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
