@@ -57,6 +57,14 @@ def _fmt_cred(c: str) -> str:
     return c[:-1] + ":(blank)" if c.endswith(":") else c
 
 
+def _conf_label(f) -> Text:
+    """RANKING CHANGE 2026-11-29 (revertable): a POSSIBLE from a wildcard NVD
+    range is marked possible* so the reader can tell it from a real range that
+    merely could not be compared. Revert: return the plain lower-cased value."""
+    lab = f.confidence.value.lower() + ("*" if getattr(f, "weak", "") else "")
+    return Text(lab, style=_CONF_STYLE[f.confidence.value])
+
+
 def _need_col(f, svc) -> str:
     """Prereq + the default creds to try when the finding needs them."""
     base = _short_prereq(f)
@@ -231,12 +239,15 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     t.add_column("EPSS", justify="right", no_wrap=True)
     t.add_column("exp", justify="right", no_wrap=True)
     t.add_column("what it is", no_wrap=True, overflow="ellipsis", ratio=1)
+    # RANKING CHANGE 2026-11-29 (revertable): the per-service table follows
+    # the same order as the attack surface, so wildcard possibles sink here too.
+    shown = sorted(shown, key=lambda f: f.priority)
     for f in shown[:max_cves]:
         cvss = Text(f"{f.cvss_score:.1f}" if f.cvss_score is not None else "—",
                     style=_SEV_STYLE.get(f.cvss_severity, "white"))
         t.add_row(
             f.cve_id,
-            Text(f.confidence.value.lower(), style=_CONF_STYLE[f.confidence.value]),
+            _conf_label(f),
             cvss,
             f"{f.epss:.0%}" if f.epss is not None else "—",
             Text(str(len(f.exploits)), style="green") if f.exploits else Text("0", style="dim"),
@@ -310,7 +321,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         for i, f in enumerate(finds[:per_host], 1):
             t.add_row(
                 str(i), str(port_of.get(id(f), "")), f.cve_id,
-                Text(f.confidence.value.lower(), style=_CONF_STYLE[f.confidence.value]),
+                _conf_label(f),
                 Text(f"{f.cvss_score:.1f}" if f.cvss_score is not None else "—",
                      style=_SEV_STYLE.get(f.cvss_severity, "white")),
                 _exploit_cmd(f),
@@ -319,5 +330,8 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         c.print(t)
         if len(finds) > per_host:
             c.print(f"    [dim]… +{len(finds)-per_host} more on this host (-v / --format html)[/]")
+    if any(getattr(f, "weak", "") for _, _, finds, _, _ in host_blocks for f in finds):
+        c.print("\n  [dim]* possible* = weak match (no version bound, or the range's major is already below "
+                "this build) - ranked below the rest; searchmap cve <ID> shows why[/]")
     c.print("\n  [dim]ranked: confirmed first, then severity + a public exploit  ·  "
             "detail: searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]\n")

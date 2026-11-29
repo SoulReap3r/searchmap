@@ -121,6 +121,23 @@ Covers version ordering, **applicability against frozen real NVD records**
 dropped, ranges → PROBABLE), CPE resolution, XML ingest, exam/lab isolation,
 serialize round-trip, report generation, and the CLI (offline).
 
+## Ranking notes (changes you may want to revert)
+
+- **2026-11-29 — weak POSSIBLE sinks a tier.** Two kinds of POSSIBLE used to
+  rank level with each other: a CVE whose NVD node has no version bound at
+  all, or whose bounded range is already ruled out by the detected build's
+  major, versus one whose range is real and merely could not be compared
+  against a build number. On ManageEngine Applications Manager 14710 the first
+  kind filled rows 2-8 above the one authenticated RCE that matched. The build
+  major is read from NVD's own CPEs (`14.9:build14900` says the first two
+  digits are the major; seeded for zohocorp, learned for anyone else). Such
+  findings carry `weak="<reason>"`, print as `possible*`, add a `weak:` line to
+  their evidence, and sort below the rest in both the per-service table and
+  the attack surface. Nothing is dropped - confidence stays POSSIBLE. Every
+  line is marked `RANKING CHANGE 2026-11-29` in `core/models.py`,
+  `correlation/applicability.py` and `reporting/terminal.py`; revert by
+  restoring the four-tier `priority` table and dropping the `weak` field.
+
 ## Limitations / honesty
 
 - Confidence is **evidence about applicability, not proof of exploitability** —

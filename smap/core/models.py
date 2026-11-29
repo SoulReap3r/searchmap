@@ -64,6 +64,13 @@ class CveFinding:
     exploits: list[ExploitRef] = field(default_factory=list)
     published: str = ""
     source: str = "NVD"
+    # RANKING CHANGE 2026-11-29 (revertable): non-empty when a POSSIBLE
+    # verdict rests on weak evidence - an NVD node with no version bound, or a
+    # bounded range whose major version is already below the detected build's
+    # major (ManageEngine 14710 is 14.x; a range ending at 13.6 cannot hold
+    # it). The string is the reason, shown in evidence. Set by
+    # correlation/applicability.py; read by `priority` and the terminal.
+    weak: str = ""
 
     @property
     def nvd_url(self) -> str:
@@ -92,8 +99,18 @@ class CveFinding:
     def priority(self) -> tuple:
         """Sort key (ascending = most important first). Tier keeps uncertain
         findings below likely ones; within a tier, rank by actionability."""
-        tier = {"CONFIRMED": 0, "PROBABLE": 0, "POSSIBLE": 1,
-                "UNKNOWN": 2, "NOT_APPLICABLE": 3}[self.confidence.value]
+        # RANKING CHANGE 2026-11-29 (revertable): POSSIBLE is split in two.
+        # A finding whose NVD range is a bare wildcard ("all versions") used to
+        # sit in the same tier as one whose range is real but could not be
+        # compared against a build number. On a ManageEngine 14710 the wildcard
+        # 9.8s then filled rows 2-8 above everything useful. Wildcards now sink
+        # one tier. To revert: drop the `weak` branch and restore
+        # POSSIBLE: 1, UNKNOWN: 2, NOT_APPLICABLE: 3.
+        if self.confidence == Confidence.POSSIBLE:
+            tier = 2 if self.weak else 1
+        else:
+            tier = {"CONFIRMED": 0, "PROBABLE": 0,
+                    "UNKNOWN": 3, "NOT_APPLICABLE": 4}[self.confidence.value]
         return (tier, -self.actionability)
 
 

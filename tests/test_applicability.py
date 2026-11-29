@@ -140,3 +140,37 @@ def test_build_verdict_semantics():
     assert build_verdict("14710", "versions before 14710 are affected") == "fixed"
     assert build_verdict("14710", "fixed in build 14710") == "fixed"
     assert build_verdict("14710", "this is about version 13.0 only") is None
+
+
+# ---- RANKING CHANGE 2026-11-29: wildcard possibles sink below range possibles ----
+
+def test_weak_possible_ranks_below_range_possible():
+    from smap.core.models import CveFinding
+    wild = CveFinding(cve_id="CVE-1", cvss_score=9.8, cvss_severity="CRITICAL",
+                      confidence=Confidence.POSSIBLE, weak="no version bound in NVD")
+    ranged = CveFinding(cve_id="CVE-2", cvss_score=7.2, cvss_severity="HIGH",
+                        confidence=Confidence.POSSIBLE)
+    probable = CveFinding(cve_id="CVE-3", cvss_score=5.0, cvss_severity="MEDIUM",
+                          confidence=Confidence.PROBABLE)
+    order = [f.cve_id for f in sorted([wild, ranged, probable], key=lambda f: f.priority)]
+    assert order == ["CVE-3", "CVE-2", "CVE-1"]
+
+
+def test_build_major_rules_out_ranges_below_or_above_it():
+    from smap.correlation.applicability import build_major_weakness
+    B = lambda **k: {"start_including": None, "start_excluding": None,
+                     "end_including": None, "end_excluding": None, **k}
+    assert build_major_weakness("14710", B(end_excluding="13.6"), 2).startswith("range ends at 13.6")
+    assert build_major_weakness("14710", B(end_including="11.9"), 2)
+    assert build_major_weakness("14710", B(start_including="15.0"), 2).startswith("range starts at 15.0")
+    assert build_major_weakness("14710", B(start_including="12.0", end_including="14.0"), 2) == ""  # same major: undecidable
+    assert build_major_weakness("14710", B(end_excluding="14.9"), 2) == ""
+    assert build_major_weakness("14710", B(end_excluding="13.6"), 0) == ""   # no known convention
+    assert build_major_weakness("2.4.49", B(end_excluding="13.6"), 2) == ""  # not a build
+
+
+def test_build_convention_is_learned_from_nvd_cpes():
+    from smap.correlation.applicability import _learn_build_convention, _build_major_digits, _BUILD_MAJOR_DIGITS
+    _BUILD_MAJOR_DIGITS.pop(("acme", "widget"), None)
+    _learn_build_convention(CPE.parse("cpe:2.3:a:acme:widget:14.9:build14900:*:*:*:*:*:*"))
+    assert _build_major_digits(CPE.parse("cpe:2.3:a:acme:widget:14710:*:*:*:*:*:*:*")) == 2

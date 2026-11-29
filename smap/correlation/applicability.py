@@ -50,6 +50,51 @@ def build_verdict(build: str, desc: str):
     return None
 
 
+# RANKING CHANGE 2026-11-29 (revertable): build-number majors.
+# Some vendors (ManageEngine) version by build number, and NVD itself writes
+# those builds into the CPE `update` field: 14.9:build14900, 14.0:build14000.
+# That is a convention we can read back: the first N digits of the build are
+# the marketing major. Learned per product from the CPEs we see, seeded for
+# zohocorp because the wildcard-range CVEs tend to be processed first.
+_BUILD_MAJOR_DIGITS: dict[tuple[str, str], int] = {}
+_BUILD_MAJOR_SEED = {"zohocorp": 2}
+
+
+def _learn_build_convention(crit: CPE) -> None:
+    u = (crit.update or "")
+    if not (crit.has_version and u.startswith("build") and u[5:].isdigit()):
+        return
+    major = crit.version.split(".")[0]
+    if major.isdigit() and u[5:].startswith(major):
+        _BUILD_MAJOR_DIGITS[(crit.vendor, crit.product)] = len(major)
+
+
+def _build_major_digits(detected: CPE) -> int:
+    return _BUILD_MAJOR_DIGITS.get((detected.vendor, detected.product)) \
+        or _BUILD_MAJOR_SEED.get(detected.vendor, 0)
+
+
+def build_major_weakness(build: str, b: dict, digits: int) -> str:
+    """Why a bounded range is a weak match for this build, or ''. Pure: a
+    range that ends below the build's major, or starts above it, cannot
+    contain it whatever the minor turns out to be."""
+    if not (digits and build.isdigit() and len(build) > digits):
+        return ""
+    bmaj = int(build[:digits])
+    def major(v):
+        h = (v or "").split(".")[0]
+        return int(h) if h.isdigit() else None
+    for key in ("end_including", "end_excluding"):
+        e = major(b.get(key))
+        if e is not None and e < bmaj:
+            return f"range ends at {b[key]}; build {build} is {bmaj}.x"
+    for key in ("start_including", "start_excluding"):
+        st = major(b.get(key))
+        if st is not None and st > bmaj:
+            return f"range starts at {b[key]}; build {build} is {bmaj}.x"
+    return ""
+
+
 def _bounds(m: dict) -> dict:
     return {
         "start_including": m.get("versionStartIncluding"),
@@ -98,6 +143,7 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "") -> Optional[CveF
         if not m.get("vulnerable", False):
             continue
         if crit.same_product(detected):
+            _learn_build_convention(crit)                   # RANKING CHANGE 2026-11-29
             our.append((m, crit, op))
             if op == "AND" or len(node.get("cpeMatch", [])) > 1:
                 multi_condition = True
@@ -111,11 +157,22 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "") -> Optional[CveF
     evidence: list[str] = []
     affected: list[str] = []
     applicable_any = False
+    # RANKING CHANGE 2026-11-29 (revertable): is the winning verdict weak -
+    # a wildcard node, or a range the build's major already rules out?
+    # Tracked per verdict below; a solid match at the same confidence clears it.
+    best_weak = ""
+    digits = _build_major_digits(detected)
 
     for m, crit, op in our:
         b = _bounds(m)
         rng = _range_text(crit, b)
         affected.append(rng)
+        # RANKING CHANGE 2026-11-29: why this verdict would be weak, if it is
+        weak = ""
+        if not crit.has_version and not has_any_bound(**b):
+            weak = "no version bound in NVD"
+        elif build_label and not crit.has_version:
+            weak = build_major_weakness(build_label, b, digits)
 
         if crit.has_version:                       # exact version pin
             if version is None:
@@ -150,8 +207,11 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "") -> Optional[CveF
             applicable_any = True
         if conf.rank < best_conf.rank:
             best_conf, evidence = conf, [ev]
-        elif conf == best_conf and ev not in evidence:
-            evidence.append(ev)
+            best_weak = weak                            # RANKING CHANGE 2026-11-29
+        elif conf == best_conf:
+            if ev not in evidence:
+                evidence.append(ev)
+            best_weak = best_weak and weak              # a solid match at the same level wins
 
     if not applicable_any:
         best_conf = Confidence.NOT_APPLICABLE  # every match excluded the version
@@ -177,6 +237,10 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "") -> Optional[CveF
     f.published = cve_raw.get("published", "")[:10]
     f.confidence = best_conf
     f.evidence = evidence
+    # RANKING CHANGE 2026-11-29: a weak POSSIBLE sinks a tier and says why
+    f.weak = best_weak if best_conf == Confidence.POSSIBLE else ""
+    if f.weak:
+        f.evidence = f.evidence + [f"weak: {f.weak}"]
     f.affected = sorted(set(a for a in affected if a))
     f.references = [Reference(url=r["url"], tags=r["tags"], source="NVD")
                     for r in nvd.references(cve_raw)]
