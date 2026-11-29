@@ -21,6 +21,7 @@ searchmap 10.10.10.5 --deep-enum         # + credentialed enum suggestions
 searchmap --xml scan.xml                 # ingest an existing nmap -oX
 searchmap 10.10.10.5 --profile lab       # enable lab-only engines (nuclei, nikto)
 searchmap 10.10.10.5 --format html -o report.html
+searchmap --xml scan.xml --format atlas -o box.atlas.json   # OSCP Atlas import: ports + top CVE per port
 searchmap cve CVE-2021-41773             # look up one CVE (full detail)
 searchmap research "Apache httpd 2.4.49" # ad-hoc product research
 searchmap update-db                      # refresh CISA KEV feed + caches

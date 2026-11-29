@@ -10,6 +10,7 @@
     searchmap doctor                   dependency / connectivity / policy check
     searchmap update-db                refresh CISA KEV feed + caches
     searchmap report scan.json --format html
+    searchmap --xml scan.xml --format atlas -o box.atlas.json   OSCP Atlas import (ports + top CVE per port)
 """
 from __future__ import annotations
 import argparse
@@ -55,7 +56,7 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("-v", "--verbose", action="store_true",
                    help="deep results: show medium/low severity and low-confidence IDs too "
                         "(default hides them to cut exam noise)")
-    p.add_argument("--format", choices=["terminal", "json", "markdown", "html"], default="terminal")
+    p.add_argument("--format", choices=["terminal", "json", "markdown", "html", "atlas"], default="terminal")
     p.add_argument("-o", "--output", metavar="FILE", help="write report to a file")
     p.add_argument("-w", "--workers", type=int, default=8)
     p.add_argument("--no-color", action="store_true")
@@ -162,7 +163,7 @@ def _render(result, policy, a, terminal, reports):
                         verbose=a.verbose)
         return None
     out = {"json": reports.json_report, "markdown": reports.markdown_report,
-           "html": reports.html_report}[a.format](result)
+           "html": reports.html_report, "atlas": reports.atlas_report}[a.format](result)
     if not a.output:
         print(out)
     return out
@@ -273,14 +274,14 @@ def cmd_update(argv: list[str]) -> int:
 def cmd_report(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="searchmap report", description="re-render a saved JSON scan")
     p.add_argument("input", help="a scan JSON produced by --format json")
-    p.add_argument("--format", choices=["markdown", "html", "json"], default="html")
+    p.add_argument("--format", choices=["markdown", "html", "json", "atlas"], default="html")
     p.add_argument("-o", "--output")
     a = p.parse_args(argv)
     import json
     from .reporting import reports, serialize
     result = serialize.from_dict(json.load(open(a.input)))
     out = {"markdown": reports.markdown_report, "html": reports.html_report,
-           "json": reports.json_report}[a.format](result)
+           "json": reports.json_report, "atlas": reports.atlas_report}[a.format](result)
     if a.output:
         open(a.output, "w").write(out)
         print(f"[+] written to {a.output}")

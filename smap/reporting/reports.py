@@ -14,6 +14,54 @@ def _applicable(svc):
     return [f for f in svc.findings if f.confidence != Confidence.NOT_APPLICABLE]
 
 
+_CONF_RANK = {Confidence.CONFIRMED: 0, Confidence.PROBABLE: 1, Confidence.POSSIBLE: 2}
+
+
+def _top_finding(svc):
+    """The one CVE worth naming on a port: best confidence first, then a public
+    exploit, then CVSS. Mirrors the attack-surface ranking."""
+    apps = _applicable(svc)
+    if not apps:
+        return None
+    return sorted(apps, key=lambda f: (_CONF_RANK.get(f.confidence, 3),
+                                       0 if f.exploits else 1,
+                                       -(f.cvss_score or 0.0)))[0]
+
+
+def atlas_report(result: ScanResult) -> str:
+    """OSCP Atlas scan import. Atlas reads nmap XML to fill a machine's ports;
+    this is the same shape with the research folded into each port's note -
+    product and version first (Atlas keys service detection off the note), then
+    the top CVE with its confidence and the searchsploit line, then default
+    credentials. One line per port, short enough to read in the port chip."""
+    import json
+    hosts = []
+    for h in result.hosts:
+        ports = []
+        for s in h.services:
+            # service name first: Atlas decides "is this a web server" from
+            # the note, the same way it reads an nmap label
+            ident = " ".join(x for x in (s.name, s.product, s.version) if x).strip()
+            bits = [ident] if ident else []
+            f = _top_finding(s)
+            if f:
+                ex = next((e.edb_id for e in f.exploits if e.edb_id), "")
+                bits.append(f"{f.cve_id} {f.confidence.value.lower()}"
+                            + (f" CVSS {f.cvss_score}" if f.cvss_score else "")
+                            + (f" searchsploit -x {ex}" if ex else "")
+                            + (" KEV" if f.kev else ""))
+            elif s.exploits:
+                bits.append(f"EDB {s.exploits[0].edb_id} {s.exploits[0].title[:40]}")
+            if s.default_creds:
+                bits.append("try " + ", ".join(s.default_creds[:3]))
+            ports.append({"port": s.port, "proto": s.proto or "tcp", "service": s.name,
+                          "product": s.product, "version": s.version,
+                          "note": " | ".join(bits)[:160]})
+        hosts.append({"ip": h.ip, "hostname": h.hostname, "os": h.os, "ports": ports})
+    return json.dumps({"atlas": 1, "searchmap": result.tool_version, "profile": result.profile,
+                       "hosts": hosts}, indent=2)
+
+
 def markdown_report(result: ScanResult) -> str:
     L = [f"# searchmap report (v{result.tool_version})",
          "", f"- **Profile:** {result.profile}",

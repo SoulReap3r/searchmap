@@ -74,3 +74,14 @@ def test_exploitdb_to_ref_extracts_cve_and_flags():
     assert ref.edb_id == "12345" and ref.is_metasploit and ref.verified
     assert ref.cves == ["CVE-2020-1234"]
     assert ref.url == "https://www.exploit-db.com/exploits/12345"
+
+
+# ---- OSCP Atlas import ----
+
+def test_atlas_report_puts_product_first_then_top_cve_in_the_note():
+    d = json.loads(reports.atlas_report(_sample()))
+    assert d["atlas"] == 1 and d["hosts"][0]["ip"] == "10.10.10.5"
+    p = d["hosts"][0]["ports"][0]
+    assert p["port"] == 80 and p["service"] == "http" and p["product"] == "Apache httpd"
+    assert p["note"].startswith("http Apache httpd 2.4.49 | CVE-2021-41773 confirmed CVSS 9.8 searchsploit -x 50383")
+    assert "KEV" in p["note"] and len(p["note"]) <= 160
