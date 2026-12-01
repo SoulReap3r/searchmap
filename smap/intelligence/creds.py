@@ -39,6 +39,8 @@ BUILTIN: dict[str, list[str]] = {
     "mariadb":                 ["root:", "root:root"],
     "postgresql":              ["postgres:postgres", "postgres:"],
     "sql server":              ["sa:", "sa:sa"],
+    "ms-sql-s":                ["sa:", "sa:sa"],
+    "mssql":                   ["sa:", "sa:sa"],
     "mongodb":                 ["admin:"],
     "redis":                   [],
     "vnc":                     [],

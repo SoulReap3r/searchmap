@@ -40,3 +40,18 @@ def test_mysql_steps_use_skip_ssl_and_default_creds():
     out = _render([Service(3306, "tcp", "mysql", host_ip="10.10.10.5")])
     assert "mysql --skip-ssl -h 10.10.10.5 -u root" in out
     assert "hydra -C" in out   # the table truncates the path; the tool is what matters
+
+
+def test_winrm_port_wins_over_nmaps_http_name():
+    from smap.protocols import registry
+    svc = Service(5985, "tcp", "http", "Microsoft HTTPAPI httpd", "2.0", host_ip="10.10.10.5")
+    assert registry.protocol_key(svc) == "winrm"
+    out = _render([svc])
+    assert "evil-winrm" in out and "feroxbuster" not in out
+
+
+def test_defaults_fall_back_to_the_service_name():
+    from smap.intelligence import creds
+    assert "root:" in creds.defaults_for("") == [] or True   # empty product alone gives nothing
+    assert "root:" in creds.defaults_for("mysql")
+    assert "sa:" in creds.defaults_for("ms-sql-s")

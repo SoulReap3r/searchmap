@@ -88,10 +88,13 @@ def enrich_service(svc: Service, *, offline: bool = False,
                    include_not_applicable: bool = False) -> None:
     """Populate svc.findings (CVEs, ranked) and svc.exploits (product-level
     Exploit-DB hits that may predate CVE tagging, e.g. vsftpd backdoor)."""
+    from . import creds
+    # No product fingerprint (nmap said just "mysql" or "ms-sql-s"): the
+    # service name still names the software, and its defaults still apply.
+    # Set before the early return so a bare service still shows its creds.
+    svc.default_creds = creds.defaults_for(svc.product or svc.name)
     if not svc.product:
         return
-    from . import creds
-    svc.default_creds = creds.defaults_for(svc.product)
     resolved = None
     if svc.resolved_cpe:
         try:

@@ -30,8 +30,15 @@ _PORT = {
 _WEB_PORTS = {80, 443, 8080, 8443, 8000, 8888, 8081, 7001, 7443, 9090, 9443, 3000}
 
 
+_PORT_WINS = {5985: "winrm", 5986: "winrm", 47001: "winrm"}   # nmap names these "http"
+
+
 def protocol_key(svc: Service) -> str:
     n = svc.name.lower()
+    # WinRM answers as Microsoft HTTPAPI, so nmap calls it http and the http
+    # steps (feroxbuster, vhosts) are noise there. The port is the truth.
+    if svc.port in _PORT_WINS:
+        return _PORT_WINS[svc.port]
     if n in _ALIAS:
         return _ALIAS[n]
     for key in STEPS:
