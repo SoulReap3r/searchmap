@@ -13,6 +13,7 @@ PROMOTE_KEV_LEADS = True
 # Candidates measured by tools/eval_corpus.py (see the table in its docstring):
 EXPLOIT_KIND_WEIGHT = True    # exploit on disk / msf module +4, reference link only +2
 DEMOTE_CONDITIONAL = True     # 'likely' + advisory names a precondition + no usable exploit -> tier 1
+MSF_RANK_BONUS = True         # an 'excellent'-ranked Metasploit exploit module +2
 DEMOTE_LOCAL = True           # confirmed/likely but needs a shell already (AV:L/AV:P) -> tier 1
 PROMOTE_EXPLOIT_LEADS = True  # unverified, unauth network RCE-class, exploit on disk or msf module -> tier 0
 
@@ -204,6 +205,17 @@ class CveFinding:
         return classify_impact(self.cwe, self.cvss_vector, self.description)
 
     @property
+    def headline(self) -> bool:
+        """Belongs in the default view: high or critical severity, OR a real
+        exploit for a bug that gives access. Classic footholds carry old
+        CVSS v2 'medium' scores (Samba usermap script is 6.0 with a
+        Metasploit module); the number must not hide them."""
+        if self.cvss_severity in ("CRITICAL", "HIGH") or (self.cvss_score or 0.0) >= 7.0:
+            return True
+        return (any(e.edb_id or e.is_metasploit for e in self.exploits)
+                and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read"))
+
+    @property
     def is_dos(self) -> bool:
         return self.impact == "DoS"
 
@@ -225,6 +237,12 @@ class CveFinding:
             s += 4.0
         elif self.exploits:
             s += 2.0                             # a link to a write-up, nothing to run
+        # Metasploit ranks a module 'excellent' when it is reliable and cannot
+        # crash the service (command injection, not memory corruption). That is
+        # the upstream maintainers' judgement of which exploit actually works.
+        if MSF_RANK_BONUS and any(e.is_metasploit and e.verified and e.path.startswith("exploit")
+                                  for e in self.exploits):
+            s += 2.0
         s += 0.6 * (self.cvss_score or 0.0)     # impact dominates (9.8 -> +5.9)
         return s
 

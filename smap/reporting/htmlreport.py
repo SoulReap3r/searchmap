@@ -131,7 +131,7 @@ _HEAD = ("<th>CVE</th><th>match</th><th>impact</th><th>CVSS</th><th>KEV</th>"
 
 
 def _hi(f) -> bool:
-    return f.cvss_severity in ("CRITICAL", "HIGH") or (f.cvss_score or 0) >= 7.0
+    return f.headline
 
 
 def html_report(result: ScanResult) -> str:
@@ -159,6 +159,15 @@ def html_report(result: ScanResult) -> str:
                 finds.append(f)
                 port_of[id(f)] = s.port
         finds.sort(key=lambda f: f.priority)
+        merged, first = [], {}
+        for f in finds:
+            if f.cve_id in first:
+                k = first[f.cve_id]
+                port_of[id(k)] = f"{port_of[id(k)]},{port_of[id(f)]}"
+                continue
+            first[f.cve_id] = f
+            merged.append(f)
+        finds = merged
         o.append("<div class='card'><h3>Attack surface — start here</h3>"
                  "<p class='sub'>High and critical findings, ranked. Denial-of-service left out.</p>")
         if finds:

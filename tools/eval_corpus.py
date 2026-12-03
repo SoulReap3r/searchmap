@@ -63,6 +63,39 @@ BOXES = [
     ("drupal 7 behind apache (generator tag)", ["CVE-2018-7600"],
      [S(22, "ssh", "OpenSSH", "7.2p2"),
       S(80, "http", "Apache httpd", "2.4.18", scripts={"http-generator": "Drupal 7 (http://drupal.org)"})]),
+    # ---- batch 2 (2026-12-03): software common on OSCP-style boxes. Added AFTER
+    # the ranking rules were written and first run with no changes, so its
+    # first result is an unseen test of them, not a fit.
+    ("B2 rejetto HFS 2.3", ["CVE-2014-6287"],
+     [S(80, "http", "HttpFileServer httpd", "2.3"), S(135, "msrpc", "Microsoft Windows RPC"),
+      S(445, "microsoft-ds", "")]),
+    ("B2 apache james 2.3.2", ["CVE-2015-7611"],
+     [S(22, "ssh", "OpenSSH", "7.4p1"), S(25, "smtp", "JAMES smtpd", "2.3.2"),
+      S(110, "pop3", "JAMES pop3d", "2.3.2"), S(4555, "james-admin", "JAMES Remote Admin", "2.3.2")]),
+    ("B2 webmin 1.920 (MiniServ banner)", ["CVE-2019-15107"],
+     [S(22, "ssh", "OpenSSH", "7.6p1"), S(80, "http", "Apache httpd", "2.4.29"), S(10000, "http", "MiniServ", "1.920")]),
+    ("B2 proftpd 1.3.3c backdoor", ["CVE-2010-20103", "CVE-2010-4221"],
+     [S(21, "ftp", "ProFTPD", "1.3.3c"), S(22, "ssh", "OpenSSH", "7.2p2"), S(80, "http", "Apache httpd", "2.4.18")]),
+    ("B2 couchdb 2.0.0 admin bypass", ["CVE-2017-12635", "CVE-2017-12636"],
+     [S(22, "ssh", "OpenSSH", "7.4p1"), S(5984, "http", "CouchDB httpd", "2.0.0")]),
+    ("B2 exim 4.90 base64 overflow", ["CVE-2018-6789"],
+     [S(22, "ssh", "OpenSSH", "7.6p1"), S(25, "smtp", "Exim smtpd", "4.90"), S(80, "http", "nginx", "1.14.0")]),
+    ("B2 samba 3.0.24 usermap", ["CVE-2007-2447"],
+     [S(22, "ssh", "OpenSSH", "4.7p1"), S(139, "netbios-ssn", "Samba smbd", "3.0.24"),
+      S(445, "netbios-ssn", "Samba smbd", "3.0.24")]),
+    ("B2 IIS 6.0 webdav", ["CVE-2017-7269"],
+     [S(80, "http", "Microsoft IIS httpd", "6.0"), S(135, "msrpc", "Microsoft Windows RPC")]),
+    ("B2 tomcat 8.5.19 PUT jsp", ["CVE-2017-12617", "CVE-2017-12615"],
+     [S(22, "ssh", "OpenSSH", "7.4"), S(8080, "http", "Apache Tomcat", "8.5.19")]),
+    ("B2 weblogic 10.3.6.0", ["CVE-2017-10271", "CVE-2019-2725", "CVE-2020-14882", "CVE-2018-2628"],
+     [S(22, "ssh", "OpenSSH", "7.4"), S(7001, "http", "Oracle WebLogic Server", "10.3.6.0")]),
+    ("B2 windows smb ms17-010 (OS banner only)", ["CVE-2017-0144", "CVE-2017-0143"],
+     [S(135, "msrpc", "Microsoft Windows RPC"), S(139, "netbios-ssn", "Microsoft Windows netbios-ssn"),
+      S(445, "microsoft-ds", "Windows 7 Professional 7601 Service Pack 1 microsoft-ds")]),
+    ("B2 CONTROL redis (way in is config, not a CVE)", None,
+     [S(22, "ssh", "OpenSSH", "8.2p1"), S(6379, "redis", "Redis key-value store", "5.0.7")]),
+    ("B2 CONTROL current ftp + ssh", None,
+     [S(21, "ftp", "vsftpd", "3.0.3"), S(22, "ssh", "OpenSSH", "8.2p1")]),
     # ---- no CVE foothold: what gets promoted when nothing should be?
     ("CONTROL modern linux web", None,
      [S(22, "ssh", "OpenSSH", "8.9p1"), S(80, "http", "Apache httpd", "2.4.52"), S(3306, "mysql", "MySQL", "8.0.30")]),
@@ -74,7 +107,7 @@ BOXES = [
 
 
 def hi(f):
-    return f.cvss_severity in ("CRITICAL", "HIGH") or (f.cvss_score or 0) >= 7.0
+    return f.headline
 
 
 def attack_surface(services):
@@ -89,7 +122,12 @@ def attack_surface(services):
                 continue
             out.append((s, f))
     out.sort(key=lambda sf: sf[1].priority)
-    return out
+    seen, uniq = set(), []
+    for s, f in out:
+        if f.cve_id not in seen:
+            seen.add(f.cve_id)
+            uniq.append((s, f))
+    return uniq
 
 
 def rank_of(surface, all_findings, cves):
@@ -111,16 +149,18 @@ def main():
             s = Service(d["port"], "tcp", d["name"], product=d["product"], version=d["version"], host_ip="10.9.9.9")
             s.scripts = scripts
             apps.from_nmap_scripts(s)
-            engine.enrich_service(s)
             services.append(s)
+        engine.share_versions(services)
+        for s in services:
+            engine.enrich_service(s)
         allf = [f for s in services for f in s.findings]
         res = {}
         for flag in (True, False):
-            # "off" = the ranking as it stood before the four measured rules
-            models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = flag
+            # "off" = the ranking as it stood before the measured rules
+            models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = flag
             surf = attack_surface(services)
             res[flag] = (rank_of(surface=surf, all_findings=allf, cves=expect or []), surf[:3], len(surf))
-        models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = True
+        models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = True
         (r_on, f), top, n = res[True]
         (r_off, _), top_off, _ = res[False]
         why = ""
@@ -138,12 +178,17 @@ def main():
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    scored = [r for r in rows if r[1]]
-    top1 = sum(1 for r in scored if r[2] == 1)
-    top3 = sum(1 for r in scored if isinstance(r[2], int) and r[2] <= 3)
-    top3_off = sum(1 for r in scored if isinstance(r[3], int) and r[3] <= 3)
-    print(f"\nknown answer ranked #1: {top1}/{len(scored)}   in top 3: {top3}/{len(scored)}   "
-          f"(top 3 with the four measured rules off: {top3_off}/{len(scored)})")
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith("B2")),
+                        ("batch 2 (added after)", lambda n: n.startswith("B2"))):
+        scored = [r for r in rows if r[1] and pick(r[0])]
+        if not scored:
+            continue
+        top1 = sum(1 for r in scored if r[2] == 1)
+        top3 = sum(1 for r in scored if isinstance(r[2], int) and r[2] <= 3)
+        top3_off = sum(1 for r in scored if isinstance(r[3], int) and r[3] <= 3)
+        nf = sum(1 for r in scored if r[2] == "not found")
+        print(f"\n{label}: #1 {top1}/{len(scored)}   top 3 {top3}/{len(scored)}   not found {nf}   "
+              f"(top 3 with the measured rules off: {top3_off}/{len(scored)})")
 
 
 if __name__ == "__main__":

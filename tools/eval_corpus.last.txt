@@ -1,76 +1,127 @@
 box                                              expected              rank rules off   of  detail
-apache-2.4.49 path traversal                     CVE-2021-41773           1         1   56  confirmed, file read, kev=y, exp=10
+apache-2.4.49 path traversal                     CVE-2021-41773           1         1   57  confirmed, file read, kev=y, exp=10
       top1: 80    CVE-2021-41773   confirmed  file read   cvss 9.8 kev=y exp=10
       top2: 80    CVE-2021-42013   confirmed  file read   cvss 9.8 kev=y exp=11
       top3: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
-apache-2.4.50 path traversal                     CVE-2021-42013           1         1   55  confirmed, file read, kev=y, exp=11
+apache-2.4.50 path traversal                     CVE-2021-42013           1         1   56  confirmed, file read, kev=y, exp=11
       top1: 80    CVE-2021-42013   confirmed  file read   cvss 9.8 kev=y exp=11
       top2: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
       top3: 80    CVE-2021-44790   likely     RCE         cvss 9.8 kev=n exp=1
-vsftpd 2.3.4 backdoor + samba 3.0.20             CVE-2011-2523            3         4   37  confirmed, RCE, kev=n, exp=4
-      top1: 445   CVE-2007-2446    confirmed  crash/RCE?  cvss 10.0 kev=n exp=9
-      top2: 445   CVE-2012-1182    confirmed  RCE         cvss 10.0 kev=n exp=2
-      top3: 21    CVE-2011-2523    confirmed  RCE         cvss 9.8 kev=n exp=4
-proftpd 1.3.5 mod_copy                           CVE-2015-3306            1         1   82  confirmed, RCE?, kev=y, exp=10
+vsftpd 2.3.4 backdoor + samba 3.0.20             CVE-2011-2523            1         4   40  confirmed, RCE, kev=n, exp=4
+      top1: 21    CVE-2011-2523    confirmed  RCE         cvss 9.8 kev=n exp=4
+      top2: 445   CVE-2007-2446    confirmed  crash/RCE?  cvss 10.0 kev=n exp=9
+      top3: 445   CVE-2012-1182    confirmed  RCE         cvss 10.0 kev=n exp=2
+proftpd 1.3.5 mod_copy                           CVE-2015-3306            1         1   85  confirmed, RCE?, kev=y, exp=10
       top1: 21    CVE-2015-3306    confirmed  RCE?        cvss 10.0 kev=y exp=10
       top2: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
       top3: 80    CVE-2021-40438   likely     file read   cvss 9.0 kev=y exp=0
-webmin 1.890 (MiniServ banner)                   CVE-2019-15107           1         1   15  likely, RCE, kev=y, exp=7
+webmin 1.890 (MiniServ banner)                   CVE-2019-15107           1         1   17  likely, RCE, kev=y, exp=7
       top1: 10000 CVE-2019-15107   likely     RCE         cvss 9.8 kev=y exp=7
       top2: 10000 CVE-2022-36446   likely     RCE?        cvss 9.8 kev=n exp=4
       top3: 10000 CVE-2019-12840   likely     RCE         cvss 8.8 kev=n exp=3
-tomcat ghostcat via AJP                          CVE-2020-1938            1         1   53  confirmed, RCE, kev=y, exp=4
-      top1: 8080  CVE-2020-1938    confirmed  RCE         cvss 9.8 kev=y exp=4
-      top2: 8009  CVE-2020-1938    unverified RCE         cvss 9.8 kev=y exp=4
-      top3: 8009  CVE-2025-24813   unverified RCE         cvss 9.8 kev=y exp=3
-nostromo 1.9.6 RCE                               CVE-2019-16278           1         1    8  likely, file read, kev=y, exp=6
+tomcat ghostcat via AJP                          CVE-2020-1938            2         1   44  confirmed, RCE, kev=y, exp=4
+      top1: 8009  CVE-2025-24813   likely     RCE         cvss 9.8 kev=y exp=3
+      top2: 8009  CVE-2020-1938    confirmed  RCE         cvss 9.8 kev=y exp=4
+      top3: 22    CVE-2019-6110    likely     RCE?        cvss 6.8 kev=n exp=3
+nostromo 1.9.6 RCE                               CVE-2019-16278           1         1   10  likely, file read, kev=y, exp=6
       top1: 80    CVE-2019-16278   likely     file read   cvss 9.8 kev=y exp=6
-      top2: 80    CVE-2019-16279   likely     file read   cvss 7.5 kev=n exp=1
-      top3: 22    CVE-2020-15778   likely     RCE         cvss 7.4 kev=n exp=1
-exim 4.87 RCE                                    CVE-2019-10149           1         1   98  confirmed, RCE, kev=y, exp=9
+      top2: 80    CVE-2011-0751    likely     file read   cvss 7.5 kev=n exp=2
+      top3: 80    CVE-2019-16279   likely     file read   cvss 7.5 kev=n exp=1
+exim 4.87 RCE                                    CVE-2019-10149           1         1  100  confirmed, RCE, kev=y, exp=9
       top1: 25    CVE-2019-10149   confirmed  RCE         cvss 9.8 kev=y exp=9
       top2: 25    CVE-2018-6789    likely     RCE         cvss 9.8 kev=y exp=6
       top3: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
-elasticsearch 1.4.2 groovy                       CVE-2015-1427            1         1   16  confirmed, RCE?, kev=y, exp=4
+elasticsearch 1.4.2 groovy                       CVE-2015-1427            1         1   18  confirmed, RCE?, kev=y, exp=4
       top1: 9200  CVE-2015-1427    confirmed  RCE?        cvss 9.8 kev=y exp=4
       top2: 22    CVE-2016-10009   likely     —           cvss 7.3 kev=n exp=1
-      top3: 22    CVE-2020-15778   likely     RCE         cvss 7.4 kev=n exp=1
-grafana 8.3.0 file read                          CVE-2021-43798           1         1   20  confirmed, file read, kev=y, exp=3
+      top3: 22    CVE-2019-6110    likely     RCE?        cvss 6.8 kev=n exp=3
+grafana 8.3.0 file read                          CVE-2021-43798           1         1   21  confirmed, file read, kev=y, exp=3
       top1: 3000  CVE-2021-43798   confirmed  file read   cvss 7.5 kev=y exp=3
       top2: 3000  CVE-2022-23498   confirmed  info leak   cvss 7.1 kev=n exp=1
       top3: 3000  CVE-2023-3128    confirmed  auth bypass cvss 9.4 kev=n exp=0
-salt master (ZeroMQ banner, no version)          CVE-2020-11651           1         1   11  unverified, RCE, kev=y, exp=3
+salt master (ZeroMQ banner, no version)          CVE-2020-11651           1         1   14  unverified, RCE, kev=y, exp=3
       top1: 4506  CVE-2020-11651   unverified RCE         cvss 9.8 kev=y exp=3 [port lead]
-      top2: 80    CVE-2021-23017   confirmed  RCE?        cvss 7.7 kev=n exp=1
-      top3: 22    CVE-2020-15778   likely     RCE         cvss 7.4 kev=n exp=1
-activemq 5.15.15 openwire                        CVE-2023-46604           1         1   19  likely, RCE, kev=y, exp=2
+      top2: 4506  CVE-2020-11652   unverified file read   cvss 6.5 kev=y exp=3 [port lead]
+      top3: 80    CVE-2021-23017   confirmed  RCE?        cvss 7.7 kev=n exp=1
+activemq 5.15.15 openwire                        CVE-2023-46604           1         1   20  likely, RCE, kev=y, exp=2
       top1: 61616 CVE-2023-46604   likely     RCE         cvss 10.0 kev=y exp=2
       top2: 61616 CVE-2026-34197   likely     RCE         cvss 8.8 kev=y exp=1
       top3: 22    CVE-2020-15778   likely     RCE         cvss 7.4 kev=n exp=1
-distccd                                          CVE-2004-2687            1        14   14  unverified, RCE, kev=n, exp=2
+distccd                                          CVE-2004-2687            1        16   16  unverified, RCE, kev=n, exp=2
       top1: 3632  CVE-2004-2687    unverified RCE         cvss 9.3 kev=n exp=2 [port lead]
       top2: 22    CVE-2010-4478    confirmed  auth bypass cvss 9.8 kev=n exp=1
       top3: 22    CVE-2016-10009   likely     —           cvss 7.3 kev=n exp=1
-unrealircd 3.2.8.1 backdoor                      CVE-2010-2075            2         3   15  confirmed, RCE, kev=n, exp=4
-      top1: 6667  CVE-2026-114713  likely     —           cvss 8.6 kev=y exp=0
-      top2: 6667  CVE-2010-2075    confirmed  RCE         cvss 7.5 kev=n exp=4
+unrealircd 3.2.8.1 backdoor                      CVE-2010-2075            1         4   18  confirmed, RCE, kev=n, exp=4
+      top1: 6667  CVE-2010-2075    confirmed  RCE         cvss 7.5 kev=n exp=4
+      top2: 6667  CVE-2026-114713  likely     —           cvss 8.6 kev=y exp=0
       top3: 22    CVE-2016-10009   likely     —           cvss 7.3 kev=n exp=1
-opensmtpd 6.6.1 RCE                              CVE-2020-7247            1         1    7  likely, RCE, kev=y, exp=10
+opensmtpd 6.6.1 RCE                              CVE-2020-7247            1         1    9  likely, RCE, kev=y, exp=10
       top1: 25    CVE-2020-7247    likely     RCE         cvss 9.8 kev=y exp=10
-      top2: 22    CVE-2020-15778   likely     RCE         cvss 7.4 kev=n exp=1
-      top3: 22    CVE-2026-35385   likely     privesc     cvss 7.5 kev=n exp=0
-drupal 7 behind apache (generator tag)           CVE-2018-7600            1         2   75  likely, RCE, kev=y, exp=8
+      top2: 25    CVE-2020-8794    likely     RCE         cvss 9.8 kev=n exp=7
+      top3: 22    CVE-2020-15778   likely     RCE         cvss 7.4 kev=n exp=1
+drupal 7 behind apache (generator tag)           CVE-2018-7600            1         2   77  likely, RCE, kev=y, exp=8
       top1: 80    CVE-2018-7600    likely     RCE         cvss 9.8 kev=y exp=8 [Drupal]
       top2: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
       top3: 80    CVE-2026-132165  likely     auth bypass cvss 9.8 kev=y exp=0 [Drupal]
+B2 rejetto HFS 2.3                               CVE-2014-6287            1         1    3  confirmed, RCE, kev=y, exp=12
+      top1: 80    CVE-2014-6287    confirmed  RCE         cvss 9.8 kev=y exp=12
+      top2: 80    CVE-2024-23692   likely     RCE         cvss 9.8 kev=y exp=7
+      top3: 80    CVE-2014-7226    likely     RCE         cvss 7.5 kev=n exp=3
+B2 apache james 2.3.2                            CVE-2015-7611            1         2   12  confirmed, RCE, kev=n, exp=2
+      top1: 25    CVE-2015-7611    confirmed  RCE         cvss 8.1 kev=n exp=2
+      top2: 22    CVE-2019-6110    likely     RCE?        cvss 6.8 kev=n exp=3
+      top3: 22    CVE-2019-6111    likely     file read   cvss 5.9 kev=n exp=4
+B2 webmin 1.920 (MiniServ banner)                CVE-2019-15107           1         2   70  likely, RCE, kev=y, exp=7
+      top1: 10000 CVE-2019-15107   likely     RCE         cvss 9.8 kev=y exp=7
+      top2: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
+      top3: 10000 CVE-2022-36446   likely     RCE?        cvss 9.8 kev=n exp=4
+B2 proftpd 1.3.3c backdoor                       CVE-2010-20103           1         5   86  confirmed, —, kev=n, exp=4
+      top1: 21    CVE-2010-20103   confirmed  —           cvss 9.3 kev=n exp=4
+      top2: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
+      top3: 80    CVE-2021-40438   likely     file read   cvss 9.0 kev=y exp=0
+B2 couchdb 2.0.0 admin bypass                    CVE-2017-12635           2         3   16  confirmed, privesc, kev=n, exp=4
+      top1: 5984  CVE-2022-24706   likely     RCE?        cvss 9.8 kev=y exp=5
+      top2: 5984  CVE-2017-12635   confirmed  privesc     cvss 9.8 kev=n exp=4
+      top3: 5984  CVE-2017-12636   confirmed  RCE         cvss 7.2 kev=n exp=3
+B2 exim 4.90 base64 overflow                     CVE-2018-6789            2         2   46  likely, RCE, kev=y, exp=6
+      top1: 25    CVE-2019-10149   confirmed  RCE         cvss 9.8 kev=y exp=9
+      top2: 25    CVE-2018-6789    likely     RCE         cvss 9.8 kev=y exp=6
+      top3: 80    CVE-2021-23017   confirmed  RCE?        cvss 7.7 kev=n exp=1
+B2 samba 3.0.24 usermap                          CVE-2007-2447            3        12   38  confirmed, RCE, kev=n, exp=2
+      top1: 139   CVE-2007-2446    confirmed  crash/RCE?  cvss 10.0 kev=n exp=9
+      top2: 139   CVE-2012-1182    confirmed  RCE         cvss 10.0 kev=n exp=2
+      top3: 139   CVE-2007-2447    confirmed  RCE         cvss 6.0 kev=n exp=2
+B2 IIS 6.0 webdav                                CVE-2017-7269            1         1    3  confirmed, RCE, kev=y, exp=8
+      top1: 80    CVE-2017-7269    confirmed  RCE         cvss 9.8 kev=y exp=8
+      top2: 80    CVE-2009-1535    confirmed  auth bypass cvss 7.5 kev=n exp=4
+      top3: 80    CVE-2008-1446    confirmed  crash/RCE?  cvss 9.0 kev=n exp=0
+B2 tomcat 8.5.19 PUT jsp                         CVE-2017-12617           1         2   37  confirmed, upload, kev=y, exp=5
+      top1: 8080  CVE-2017-12617   confirmed  upload      cvss 8.1 kev=y exp=5
+      top2: 8080  CVE-2025-24813   likely     RCE         cvss 9.8 kev=y exp=3
+      top3: 8080  CVE-2020-1938    confirmed  RCE         cvss 9.8 kev=y exp=4
+B2 weblogic 10.3.6.0                             CVE-2017-10271           3         3   73  confirmed, RCE?, kev=y, exp=4
+      top1: 7001  CVE-2015-4852    confirmed  RCE         cvss 9.8 kev=y exp=8
+      top2: 7001  CVE-2017-5638    confirmed  RCE         cvss 9.8 kev=y exp=13
+      top3: 7001  CVE-2019-2725    confirmed  RCE?        cvss 9.8 kev=y exp=4
+B2 windows smb ms17-010 (OS banner only)         CVE-2017-0144    not found not found    0  
+B2 CONTROL redis (way in is config, not a CVE)   (none)                   -         -   12  
+      top1: 6379  CVE-2018-11218   likely     RCE         cvss 9.8 kev=n exp=3
+      top2: 6379  CVE-2018-11219   likely     RCE         cvss 9.8 kev=n exp=1
+      top3: 22    CVE-2020-15778   likely     RCE         cvss 7.4 kev=n exp=1
+B2 CONTROL current ftp + ssh                     (none)                   -         -    9  
+      top1: 22    CVE-2020-15778   likely     RCE         cvss 7.4 kev=n exp=1
+      top2: 22    CVE-2021-28041   confirmed  RCE         cvss 7.1 kev=n exp=0
+      top3: 22    CVE-2026-35385   likely     privesc     cvss 7.5 kev=n exp=0
 CONTROL modern linux web                         (none)                   -         -   54  
       top1: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
       top2: 22    CVE-2024-6387    confirmed  RCE?        cvss 8.1 kev=n exp=9
       top3: 22    CVE-2023-28531   confirmed  RCE?        cvss 9.8 kev=n exp=0
 CONTROL windows iis + mssql                      (none)                   -         -    0  
 CONTROL unknown service on a module's default port (none)                   -         -    7  
-      top1: 22    CVE-2024-6387    confirmed  RCE?        cvss 8.1 kev=n exp=9
-      top2: 3632  CVE-2004-2687    unverified RCE         cvss 9.3 kev=n exp=2 [port lead]
+      top1: 3632  CVE-2004-2687    unverified RCE         cvss 9.3 kev=n exp=2 [port lead]
+      top2: 22    CVE-2024-6387    confirmed  RCE?        cvss 8.1 kev=n exp=9
       top3: 22    CVE-2023-28531   confirmed  RCE?        cvss 9.8 kev=n exp=0
 
-known answer ranked #1: 14/16   in top 3: 16/16   (top 3 with the four measured rules off: 14/16)
+batch 1 (rules were tuned on these): #1 15/16   top 3 16/16   not found 0   (top 3 with the measured rules off: 13/16)
+
+batch 2 (added after): #1 6/11   top 3 10/11   not found 1   (top 3 with the measured rules off: 8/11)

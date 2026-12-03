@@ -192,7 +192,7 @@ def test_msf_lookup_reads_the_metadata_index(tmp_path):
                       "references": ["CVE-2020-0001", "URL-http://e"]},
         "post_y": {"type": "post", "fullname": "post/y", "name": "Y", "references": ["CVE-2020-0001"]}}))
     table = msf._by_cve.__wrapped__(str(idx))
-    assert table == {"CVE-2020-0001": [("exploit/linux/misc/x", "X RCE")]}
+    assert table == {"CVE-2020-0001": [("exploit/linux/misc/x", "X RCE", 0)]}
 
 
 def test_msf_port_index_skips_crowded_ports_and_dos(tmp_path):
@@ -276,3 +276,45 @@ def test_measured_ranking_rules():
     plain = CveFinding("CVE-PLAIN", confidence=Confidence.CONFIRMED, cvss_score=7.5, cvss_vector=net)
     order = [f.cve_id for f in sorted([cond, local, plain, v2lead], key=lambda f: f.priority)]
     assert order[:2] == ["CVE-V2", "CVE-PLAIN"] and set(order[2:]) == {"CVE-COND", "CVE-LOCAL"}
+
+
+# ---- fixes found by the second (unseen) corpus batch -------------------------
+def test_patch_letters_sort_above_the_base_release():
+    from smap.core.versioning import compare
+    assert compare("2.3", "2.3c") == -1 and compare("1.3.3c", "1.3.3") == 1
+    assert compare("1.0.1f", "1.0.1g") == -1
+    assert compare("2.0a1", "2.0") == -1 and compare("5.0.0-beta3", "5.0.0") == -1
+
+
+def test_pin_spellings_nvd_and_banners_disagree_on():
+    from smap.correlation.applicability import _same_pin
+    from smap.core.cpe import CPE
+    assert _same_pin(CPE.parse("cpe:2.3:a:proftpd:proftpd:1.3.3:c:*:*:*:*:*:*"), "1.3.3c")
+    assert _same_pin(CPE.parse("cpe:2.3:a:oracle:weblogic_server:10.3.6.0.0:*:*:*:*:*:*:*"), "10.3.6.0")
+    assert not _same_pin(CPE.parse("cpe:2.3:a:proftpd:proftpd:1.3.3:c:*:*:*:*:*:*"), "1.3.3d")
+
+
+def test_banner_words_are_stripped_from_dictionary_queries():
+    from smap.intelligence.nvd import _query_variants
+    assert "couchdb" in _query_variants("CouchDB httpd")
+    assert "http file server" in _query_variants("HttpFileServer httpd")
+    assert "redis" in _query_variants("Redis key-value store")
+
+
+def test_low_ports_get_no_port_leads_and_versions_are_shared():
+    from smap.intelligence import msf, engine
+    assert msf.by_port(110) == [] and msf.by_port(139) == []
+    a = Service(8080, "tcp", "http", product="Apache Tomcat", version="9.0.30", host_ip="10.0.0.5")
+    b = Service(8009, "tcp", "ajp13", product="Apache Jserv", version="1.3", host_ip="10.0.0.5")
+    engine.share_versions([a, b])
+    assert (b.product, b.version) == ("Apache Tomcat", "9.0.30")
+
+
+def test_exploit_backed_access_bug_is_headline_despite_medium_cvss():
+    from smap.core.models import ExploitRef
+    f = CveFinding("CVE-2007-2447", confidence=Confidence.CONFIRMED, cvss_score=6.0, cvss_severity="MEDIUM",
+                   cwe=["CWE-78"], cvss_vector="AV:N/AC:M/Au:S/C:P/I:P/A:P")
+    assert not f.headline
+    f.exploits = [ExploitRef("usermap", "Metasploit", path="exploit/multi/samba/usermap_script",
+                             is_metasploit=True, verified=True)]
+    assert f.headline

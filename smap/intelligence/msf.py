@@ -31,7 +31,8 @@ def _by_cve(index: str = INDEX) -> dict:
             continue
         for ref in mod.get("references") or []:
             if isinstance(ref, str) and ref.upper().startswith("CVE-"):
-                out.setdefault(ref.upper(), []).append((mod.get("fullname", ""), mod.get("name", "")))
+                out.setdefault(ref.upper(), []).append(
+                    (mod.get("fullname", ""), mod.get("name", ""), int(mod.get("rank") or 0)))
     return out
 
 
@@ -68,6 +69,11 @@ def by_port(port: int) -> list[dict]:
     maintained upstream and updated with the package, so this is a port ->
     known-exploit database nobody here has to keep by hand. Empty for crowded
     generic ports."""
+    # Well-known ports (<1024) carry standard protocols that many products
+    # implement; a module that defaults to 110 or 139 targets one old product,
+    # not "whatever speaks POP3". Registered ports usually mean one application.
+    if int(port) < 1024:
+        return []
     mods = _by_port().get(int(port), [])
     if not mods or len(mods) > CROWDED:
         return []
@@ -79,6 +85,7 @@ def available() -> bool:
 
 
 def by_cve(cve_id: str) -> list[ExploitRef]:
-    mods = sorted(_by_cve().get(cve_id.upper(), []), key=lambda m: (not m[0].startswith("exploit"), m[0]))
-    return [ExploitRef(title=name or full, source="Metasploit", path=full,
-                       cves=[cve_id.upper()], is_metasploit=True) for full, name in mods]
+    mods = sorted(_by_cve().get(cve_id.upper(), []), key=lambda m: (not m[0].startswith("exploit"), -m[2], m[0]))
+    # the framework's own reliability rank: 600 excellent, 500 great, 400 good...
+    return [ExploitRef(title=name or full, source="Metasploit", path=full, cves=[cve_id.upper()],
+                       is_metasploit=True, verified=rank >= 600) for full, name, rank in mods]

@@ -45,11 +45,17 @@ def _key(v: str) -> list[tuple]:
     rank 0 = pre-release marker (sorts low), 1 = numeric, 2 = other alpha
     (treated as a patch suffix, sorts high)."""
     out: list[tuple] = []
-    for t in _tokens(v):
+    toks = _tokens(v)
+    for i, t in enumerate(toks):
         if t.isdigit():
             out.append((1, int(t), ""))
         elif t in _PRERELEASE:
-            out.append((0, _PRERELEASE[t], t))
+            # A lone letter is a pre-release only when a number follows it
+            # (2.0a1, 1.0b2). With nothing after it, it is a PATCH letter and
+            # sorts above the base release: OpenSSL 1.0.1f, ProFTPD 1.3.3c,
+            # HFS 2.3c. Reading those as alpha/beta/rc put them below it.
+            lone = len(t) == 1 and not (i + 1 < len(toks) and toks[i + 1].isdigit())
+            out.append((2, 0, t) if lone else (0, _PRERELEASE[t], t))
         else:
             out.append((2, 0, t))
     return out

@@ -95,6 +95,24 @@ def build_major_weakness(build: str, b: dict, digits: int) -> str:
     return ""
 
 
+def _pin_text(crit: CPE) -> str:
+    u = crit.update or ""
+    return crit.version + (u if re.fullmatch(r"[a-z]\d?|rc\d+|p\d+", u) else "")
+
+
+def _same_pin(crit: CPE, detected: str) -> bool:
+    """Two spellings NVD and banners disagree on, both meaning the same
+    release: a letter suffix NVD keeps in the CPE update field (1.3.3 + c vs
+    '1.3.3c'), and trailing zero components (10.3.6.0.0 vs '10.3.6.0')."""
+    d = (detected or "").strip().lower()
+    if not d:
+        return False
+    if _pin_text(crit).lower() == d and _pin_text(crit) != crit.version:
+        return True
+    strip0 = lambda v: re.sub(r"(\.0)+$", "", v)
+    return strip0(crit.version.lower()) == strip0(d) and crit.version.lower() != d
+
+
 def _release_line(pin: str, detected: str) -> bool:
     """pin '6.6' vs detected '6.6.1' -> True. The pin must have at least two
     numeric parts (a bare major is too broad) and the detected version must
@@ -186,8 +204,8 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "") -> Optional[CveF
         if crit.has_version:                       # exact version pin
             if version is None:
                 conf, ev = Confidence.POSSIBLE, f"CVE pins version {crit.version}; {unk}"
-            elif eq(version, crit.version):
-                conf, ev = Confidence.CONFIRMED, f"exact version match ({crit.version})"
+            elif eq(version, crit.version) or _same_pin(crit, version):
+                conf, ev = Confidence.CONFIRMED, f"exact version match ({_pin_text(crit)})"
             elif _release_line(crit.version, version):
                 # NVD often pins a release line ("6.6") for a bug in every
                 # patch release of it. A longer detected version on that line

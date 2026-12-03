@@ -179,6 +179,7 @@ def cmd_scan(argv: list[str]) -> int:
     print(f"[*] correlating CVEs/exploits via NVD+KEV+Exploit-DB"
           f"{' (offline cache)' if a.offline else ''}", file=sys.stderr)
     from .protocols import registry
+    engine.share_versions(services)
     for svc in services:
         engine.enrich_service(svc, offline=a.offline, include_not_applicable=a.show_all)
         recommend.for_service(svc)

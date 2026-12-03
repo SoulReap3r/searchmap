@@ -49,37 +49,97 @@ def resolve_cpe(product: str, version: str = "", *, offline: bool = False) -> Op
         part, vendor, prod = hit
         return CPE(part, vendor, prod, version or "*")
 
+    # nmap product strings carry protocol and daemon words that are not in
+    # NVD's product names ("CouchDB httpd", "JAMES smtpd", "Redis key-value
+    # store", "HttpFileServer httpd"). Try the string as given, then with
+    # those words removed, then with CamelCase split.
+    for query in _query_variants(product):
+        hit = _dictionary_lookup(query, version, offline=offline)
+        if hit:
+            return hit
+    return None
+
+
+_BANNER_WORDS = re.compile(
+    r"\b(httpd|smtpd|pop3d|imapd|ftpd|sshd|ircd|nntpd|telnetd|snmpd|rpcbind|daemon|"
+    r"key value store|remote admin|rest api|protocol|transport)\b")
+
+
+def _query_variants(product: str) -> list[str]:
     norm = normalize_product(product)
-    if not norm:
-        return None
-    cached = cache.get("cperesolve", norm, CPE_TTL, offline=offline)
+    out = [norm]
+    stripped = " ".join(_BANNER_WORDS.sub(" ", norm).split())
+    out.append(stripped)
+    # HttpFileServer -> http file server
+    camel = normalize_product(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", product or ""))
+    out.append(camel)
+    out.append(" ".join(_BANNER_WORDS.sub(" ", camel).split()))
+    return [q for q in dict.fromkeys(out) if q and len(q) >= 3]
+
+
+def _dictionary_candidates(norm: str, *, offline: bool) -> list[CPE]:
+    """Application CPEs from NVD's dictionary for a keyword, best first:
+    most words shared with the query, then the shorter product name. Distinct
+    (vendor, product) pairs only."""
+    cached = cache.get("cperesolve100", norm, CPE_TTL, offline=offline)
     if cached is None:
         if offline:
-            return None
+            return []
         try:
-            data = http.get_json(API_CPE, params={"keywordSearch": norm, "resultsPerPage": 20},
+            data = http.get_json(API_CPE, params={"keywordSearch": norm, "resultsPerPage": 200},
                                  headers=_headers(), min_interval=_interval(), timeout=30)
-            cached = [p["cpe"]["cpeName"] for p in data.get("products", [])]
-            cache.put("cperesolve", norm, cached)
+            cached = sorted({":".join(p["cpe"]["cpeName"].split(":")[:5]) for p in data.get("products", [])})
+            cache.put("cperesolve100", norm, cached)
         except http.HttpError:
-            return None
-    # pick the best application-part CPE whose product token overlaps the query
+            return []
     toks = set(norm.split())
-    best = None
+    scored = {}
     for name in cached:
         try:
-            c = CPE.parse(name)
+            c = CPE.parse(name + ":*:*:*:*:*:*:*:*") if name.count(":") < 12 else CPE.parse(name)
         except ValueError:
             continue
         if c.part != "a":
             continue
-        prodtoks = set(c.product.replace("_", " ").split())
-        score = len(toks & prodtoks)
-        if best is None or score > best[0]:
-            best = (score, c)
-    if best and best[0] > 0:
-        return best[1].with_version(version or "*")
-    return None
+        prodtoks = set(c.product.replace("_", " ").replace("-", " ").split())
+        overlap = len(toks & prodtoks)
+        if overlap:
+            scored[(c.vendor, c.product)] = ((overlap, -len(prodtoks)), c)
+    return [c for _, c in sorted(scored.values(), key=lambda kc: kc[0], reverse=True)]
+
+
+def _dictionary_lookup(norm: str, version: str, *, offline: bool) -> Optional[CPE]:
+    cands = _dictionary_candidates(norm, offline=offline)
+    return cands[0].with_version(version or "*") if cands else None
+
+
+def resolve_candidates(product: str, version: str = "", *, offline: bool = False, limit: int = 3) -> list[CPE]:
+    """Every plausible CPE for a product string, best first. An alias is
+    final; otherwise the dictionary may offer several products that fit the
+    name equally (apache:james and apache:james_server) and only their CVE
+    data can tell which one the banner means."""
+    hit = alias_lookup(product)
+    if hit:
+        return [CPE(hit[0], hit[1], hit[2], version or "*")]
+    out, seen = [], set()
+    for query in _query_variants(product):
+        cands = _dictionary_candidates(query, offline=offline)
+        if not cands:
+            continue
+        best = None
+        for c in cands:
+            ptoks = set(c.product.replace("_", " ").replace("-", " ").split())
+            ov = len(set(query.split()) & ptoks)
+            best = ov if best is None else best
+            if ov < best or (c.vendor, c.product) in seen:
+                continue
+            seen.add((c.vendor, c.product))
+            out.append(c.with_version(version or "*"))
+            if len(out) >= limit:
+                return out
+        if out:
+            break
+    return out
 
 
 def resolve_app_cpe(name: str, version: str = "", *, offline: bool = False) -> Optional[CPE]:

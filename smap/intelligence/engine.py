@@ -19,11 +19,17 @@ MAX_EXPLOIT_LOOKUPS = 25
 
 def discover_cves(product: str, version: str = "", *, offline: bool = False,
                   include_not_applicable: bool = False, resolved: Optional[CPE] = None,
-                  with_exploits: bool = True) -> tuple[list[CveFinding], Optional[CPE]]:
+                  with_exploits: bool = True, _depth: int = 0) -> tuple[list[CveFinding], Optional[CPE]]:
     from ..core.versioning import clean_version, looks_like_version
     cv = clean_version(version)            # '10.3.24 or later' -> '10.3.24'
     match_version = cv if (cv and looks_like_version(cv)) else ""
-    cpe = resolved or nvd.resolve_cpe(product, match_version, offline=offline)
+    alternates: list = []
+    if resolved:
+        cpe = resolved
+    else:
+        cands = nvd.resolve_candidates(product, match_version, offline=offline)
+        cpe = cands[0] if cands else None
+        alternates = cands[1:]
     if cpe is None:
         return [], None
     if match_version and not cpe.has_version:
@@ -37,10 +43,18 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
     # NVD's version match is exact: a CVE pinned to the release line "6.6"
     # is not returned for 6.6.1. Ask again for the line and merge.
     parts = match_version.split(".")
+    extra = []
     if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+        extra.append(".".join(parts[:2]))                      # the release line
+    m = re.fullmatch(r"(\d+(?:\.\d+)+)[a-z]\d?", match_version)
+    if m:
+        extra.append(m.group(1))                               # 1.3.3c -> 1.3.3 (+ update c)
+    if match_version and re.search(r"\.\d+$", match_version):
+        extra.append(match_version + ".0")                     # 10.3.6.0 -> 10.3.6.0.0
+    for v in dict.fromkeys(extra):
         seen_ids = {c.get("id") for c in raw}
-        line = nvd.fetch_cves(cpe.with_version(".".join(parts[:2])), offline=offline)
-        raw = raw + [c for c in line if c.get("id") not in seen_ids]
+        raw = raw + [c for c in nvd.fetch_cves(cpe.with_version(v), offline=offline)
+                     if c.get("id") not in seen_ids]
     findings: list[CveFinding] = []
     for cve in raw:
         f = assess(cve, cpe, build_label=build_label)
@@ -50,6 +64,20 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
             continue
         findings.append(f)
 
+    # Ambiguous product name: NVD files one program under several product
+    # entries that fit the banner equally (nazgul:nostromo and
+    # nazgul:nostromo_nhttpd; apache:james and apache:james_server). Their
+    # CVE lists are disjoint, so read them all and merge.
+    if alternates and _depth == 0:
+        have = {f.cve_id for f in findings}
+        for alt in alternates:
+            alt_f, _ = discover_cves(product, version, offline=offline,
+                                     include_not_applicable=include_not_applicable,
+                                     resolved=alt, with_exploits=False, _depth=1)
+            findings += [f for f in alt_f if f.cve_id not in have]
+            have |= {f.cve_id for f in alt_f}
+    if _depth:
+        return findings, cpe
     # KEV feed cross-check. EPSS was removed 2026-12-03: it scores internet-
     # wide attack traffic, which says little about a lab box or your own
     # network, and it was moving the order without the reader seeing why.
@@ -139,7 +167,86 @@ def apply_pairings(svc: Service) -> None:
             return
 
 
+def share_versions(services: list) -> None:
+    """One program often listens on two ports and only one banner carries
+    the version (Tomcat: HTTP on 8080 says 9.0.30, AJP on 8009 says nothing).
+    Without it the silent port lists every CVE the product ever had. Give a
+    versionless service the version of the same product on the same host."""
+    for s in services:
+        apply_pairings(s)
+    known = {}
+    for s in services:
+        if s.product and s.version:
+            known.setdefault((s.host_ip, s.product.lower()), (s.version, s.port))
+    for s in services:
+        hit = known.get((s.host_ip, (s.product or "").lower()))
+        if s.product and not s.version and hit:
+            s.version = hit[0]
+            s.notes.append(f"version {hit[0]} taken from the same product on port {hit[1]}")
+
+
 MAX_LEAD_CVES = 6
+
+
+def _lead_finding(cid: str, component: str, *, offline: bool, evidence: str) -> Optional[CveFinding]:
+    """An unverified finding built from a CVE id that reached us by a route
+    other than product+version matching (a port's default modules, an
+    Exploit-DB title). The evidence line says which route."""
+    raw = nvd.fetch_one(cid, offline=offline)
+    if not raw:
+        return None
+    f = CveFinding(cve_id=cid)
+    f.description = nvd.description(raw)
+    met = nvd.metric(raw)
+    f.cvss_score, f.cvss_severity = met["score"], met["severity"]
+    f.cvss_vector, f.cvss_version = met["vector"], met["version"]
+    f.kev, f.kev_date = nvd.kev_inline(raw)
+    if not f.kev and cisa.is_kev(cid):
+        f.kev = True
+    f.cwe = nvd.cwes(raw)
+    f.confidence = Confidence.POSSIBLE
+    f.component = component
+    f.evidence = [evidence]
+    f.missing_evidence = ["confirm the product and its exact version"]
+    f.exploits = list(msf.by_cve(cid))
+    if exploitdb.available():
+        _attach_exploits(f, exploitdb.by_cve(cid))
+    return f
+
+
+def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
+    """Exploit-DB as the bridge when NVD's dictionary cannot name the product:
+    search exploit TITLES for the banner's product words plus its version.
+    A title that carries both is about this software; its CVEs become
+    unverified findings. ('HttpFileServer httpd 2.3' -> 'HFS (HTTP File
+    Server) 2.3.x - Remote Command Execution', CVE-2014-6287.)"""
+    from ..core.versioning import clean_version
+    ver = clean_version(svc.version)
+    if not (svc.product and ver and exploitdb.available()):
+        return
+    line = ".".join(ver.split(".")[:2])
+    hits = []
+    for q in nvd._query_variants(svc.product):
+        hits = [e for e in exploitdb.by_query(f"{q} {ver}") or exploitdb.by_query(f"{q} {line}")
+                if line in e.title]
+        if hits:
+            break
+    if not hits:
+        return
+    have = {e.edb_id for e in svc.exploits}
+    svc.exploits = svc.exploits + [e for e in hits if e.edb_id not in have][:8]
+    seen = {f.cve_id for f in svc.findings}
+    for e in hits:
+        for cid in e.cves:
+            if cid in seen or len(seen) >= MAX_LEAD_CVES:
+                continue
+            seen.add(cid)
+            f = _lead_finding(cid, "exploit title", offline=offline, evidence=(
+                f"Exploit-DB entry '{e.title}' names this product and version; NVD has no "
+                f"product match for the banner"))
+            if f:
+                svc.findings.append(f)
+    svc.findings.sort(key=lambda f: f.priority)
 
 
 def _port_leads(svc: Service, *, offline: bool) -> None:
@@ -158,26 +265,11 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
             if cid in seen or len(seen) >= MAX_LEAD_CVES:
                 continue
             seen.add(cid)
-            raw = nvd.fetch_one(cid, offline=offline)
-            if not raw:
+            f = _lead_finding(cid, "port lead", offline=offline, evidence=(
+                f"Metasploit module {m['module']} targets port {svc.port} by default; "
+                f"the product on this port is not identified"))
+            if not f:
                 continue
-            f = CveFinding(cve_id=cid)
-            f.description = nvd.description(raw)
-            met = nvd.metric(raw)
-            f.cvss_score, f.cvss_severity = met["score"], met["severity"]
-            f.cvss_vector, f.cvss_version = met["vector"], met["version"]
-            f.kev, f.kev_date = nvd.kev_inline(raw)
-            if not f.kev and cisa.is_kev(cid):
-                f.kev = True
-            f.cwe = nvd.cwes(raw)
-            f.confidence = Confidence.POSSIBLE
-            f.component = "port lead"
-            f.evidence = [f"Metasploit module {m['module']} targets port {svc.port} by default; "
-                          f"the product on this port is not identified"]
-            f.missing_evidence = ["what application is listening, and its version"]
-            f.exploits = list(msf.by_cve(cid))
-            if exploitdb.available():
-                _attach_exploits(f, exploitdb.by_cve(cid))
             svc.findings.append(f)
     svc.findings.sort(key=lambda f: f.priority)
 
@@ -253,5 +345,15 @@ def enrich_service(svc: Service, *, offline: bool = False,
         q = f"{svc.product} {cv}" if (cv and looks_like_version(cv)) else svc.product
         hot = re.compile(r"(?i)remote code|\brce\b|code execution|auth\w*[\s-]*bypass|unauth")
         exs = exploitdb.by_query(q)
+        if not exs:
+            # the banner's own words found nothing: retry with the daemon
+            # words removed and CamelCase split ('HttpFileServer httpd 2.3')
+            ver_part = q[len(svc.product):]
+            for variant in nvd._query_variants(svc.product)[1:]:
+                exs = exploitdb.by_query(variant + ver_part)
+                if exs:
+                    break
         exs.sort(key=lambda e: (0 if hot.search(e.title) else 1, 0 if e.is_metasploit else 1))
         svc.exploits = exs[:10]
+    if not svc.findings:
+        _exploit_title_leads(svc, offline=offline)

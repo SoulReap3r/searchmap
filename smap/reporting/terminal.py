@@ -27,8 +27,8 @@ def _svc_rank(svc: Service) -> float:
 
 
 def _hi_sev(f) -> bool:
-    """High/critical severity — the default 'signal' threshold (CVSS >= 7.0)."""
-    return f.cvss_severity in ("CRITICAL", "HIGH") or (f.cvss_score or 0.0) >= 7.0
+    """The default 'signal' threshold: see CveFinding.headline."""
+    return f.headline
 
 
 def _short_prereq(f) -> str:
@@ -453,6 +453,17 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                 port_of[id(f)] = s.port
                 svc_of[id(f)] = s
         finds.sort(key=lambda f: f.priority)
+        # the same CVE on two ports of one host (nginx on 80 and 8000, Samba
+        # on 139 and 445) is one finding: one row, both ports
+        merged, first = [], {}
+        for f in finds:
+            if f.cve_id in first:
+                keep = first[f.cve_id]
+                port_of[id(keep)] = f"{port_of[id(keep)]},{port_of[id(f)]}"
+                continue
+            first[f.cve_id] = f
+            merged.append(f)
+        finds = merged
         best = -finds[0].actionability if finds else 0.0
         host_blocks.append((best, h, finds, port_of, svc_of))
     host_blocks.sort(key=lambda x: x[0])
