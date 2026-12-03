@@ -89,16 +89,15 @@ def _attach_exploits(f: CveFinding, refs: list[ExploitRef]) -> None:
             seen.add(key)
 
 
-# nmap names what answered its probe. For some well-known pairings that is the
-# transport or an embedded component, and the product string (or its version)
-# then points CVE lookup at the wrong thing. Each row is a documented,
+# Banner corrections. nmap names what answered its probe; for these the banner
+# is a connector or embedded server whose name or VERSION is not the product's,
+# so CVE lookup would run against the wrong thing. (What listens on a port
+# nobody can name is NOT handled here - see _port_leads, which reads the
+# Metasploit index instead of a hand-kept table.) Each row is a documented,
 # product-independent fact about a default port or banner - not a guess about
 # a particular box. (ports or None for any, regex on "product name",
 # real product, keep nmap's version?, note)
 _PAIRINGS = [
-    ({4505, 4506}, r"zeromq|zmtp", "SaltStack Salt", False,
-     "ZeroMQ on 4505/4506 is the default SaltStack master (publish / return ports); "
-     "the banner carries no Salt version"),
     (None, r"apache jserv|\bajp1[34]\b", "Apache Tomcat", False,
      "AJP is Tomcat's connector; nmap's 'Jserv 1.3' is the protocol version, not Tomcat's. "
      "Get the Tomcat version from its HTTP port"),
@@ -133,6 +132,49 @@ def apply_pairings(svc: Service) -> None:
             return
 
 
+MAX_LEAD_CVES = 6
+
+
+def _port_leads(svc: Service, *, offline: bool) -> None:
+    """The product could not be mapped to anything with CVE data. Ask the
+    Metasploit index which exploits target this port BY DEFAULT and turn
+    their CVEs into unverified findings, so a port nmap can only describe by
+    transport still surfaces what is known to attack it. Nothing is assumed
+    about the product: the evidence line says where the lead came from."""
+    mods = msf.by_port(svc.port)
+    if not mods:
+        return
+    svc.port_leads = mods
+    seen: set[str] = set()
+    for m in mods:
+        for cid in m["cves"]:
+            if cid in seen or len(seen) >= MAX_LEAD_CVES:
+                continue
+            seen.add(cid)
+            raw = nvd.fetch_one(cid, offline=offline)
+            if not raw:
+                continue
+            f = CveFinding(cve_id=cid)
+            f.description = nvd.description(raw)
+            met = nvd.metric(raw)
+            f.cvss_score, f.cvss_severity = met["score"], met["severity"]
+            f.cvss_vector, f.cvss_version = met["vector"], met["version"]
+            f.kev, f.kev_date = nvd.kev_inline(raw)
+            if not f.kev and cisa.is_kev(cid):
+                f.kev = True
+            f.cwe = nvd.cwes(raw)
+            f.confidence = Confidence.POSSIBLE
+            f.component = "port lead"
+            f.evidence = [f"Metasploit module {m['module']} targets port {svc.port} by default; "
+                          f"the product on this port is not identified"]
+            f.missing_evidence = ["what application is listening, and its version"]
+            f.exploits = list(msf.by_cve(cid))
+            if exploitdb.available():
+                _attach_exploits(f, exploitdb.by_cve(cid))
+            svc.findings.append(f)
+    svc.findings.sort(key=lambda f: f.priority)
+
+
 MAX_APPS = 4
 
 
@@ -140,7 +182,7 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
     """CVE + exploit lookup for each application found on the port. A
     candidate NVD does not know by that exact name is kept as 'seen' only."""
     have = {f.cve_id for f in svc.findings}
-    for app in svc.apps[:MAX_APPS]:
+    for app in [a for a in svc.apps if not a.get("client")][:MAX_APPS]:
         cpe = nvd.resolve_app_cpe(app["product"], offline=offline)
         app["known"] = bool(cpe)
         if not cpe:
@@ -172,6 +214,8 @@ def enrich_service(svc: Service, *, offline: bool = False,
     svc.default_creds = creds.defaults_for(svc.product or svc.name)
     if not svc.product:
         _enrich_apps(svc, offline=offline, include_not_applicable=include_not_applicable)
+        if not svc.findings:
+            _port_leads(svc, offline=offline)
         return
     resolved = None
     if svc.resolved_cpe:
@@ -190,6 +234,8 @@ def enrich_service(svc: Service, *, offline: bool = False,
         svc.resolved_cpe = cpe.to_string()
         svc.cpe_source = svc.cpe_source if svc.cpe_source in ("operator --set", "port/banner pairing") else "alias/NVD"
     _enrich_apps(svc, offline=offline, include_not_applicable=include_not_applicable)
+    if not cpe and not svc.findings:
+        _port_leads(svc, offline=offline)
     # product-level exploit sweep (not every exploit carries a CVE). Pin to the
     # version only when it's a real version; for a build number, search the
     # product name so build-adjacent exploits (e.g. 14700 RCE) still surface.

@@ -50,6 +50,15 @@ def _short_prereq(f) -> str:
     return base
 
 
+def _exp_cell(f) -> Text:
+    """Count plus the best kind: edb (on disk) > msf (module) > link."""
+    if not f.exploits:
+        return Text("0", style="dim")
+    kind = ("edb" if any(e.edb_id for e in f.exploits) else
+            "msf" if any(e.is_metasploit for e in f.exploits) else "link")
+    return Text(f"{len(f.exploits)} {kind}", style="green" if kind != "link" else "dim green")
+
+
 def _exploit_cmd(f) -> str:
     ex = next((e for e in f.exploits if e.edb_id), None)
     if ex:
@@ -111,7 +120,7 @@ def _search_term(product: str) -> str:
 
 def _is_bare(svc: Service) -> bool:
     """Service with nothing interesting — no findings, exploits, enum, or identity."""
-    if svc.findings or svc.exploits or svc.default_creds or svc.apps:
+    if svc.findings or svc.exploits or svc.default_creds or svc.apps or svc.port_leads:
         return False
     if svc.fingerprints or svc.notes or svc.resolved_cpe:
         return False
@@ -145,7 +154,21 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
         sorted_svcs = sorted(host.services, key=_svc_rank, reverse=True)
         bare = [s for s in sorted_svcs if _is_bare(s)]
         rich_svcs = [s for s in sorted_svcs if not _is_bare(s)]
+        shown_sig: dict = {}
         for svc in rich_svcs:
+            # The same product with the same findings on a second port (nginx
+            # on 80 and 8000) is printed once; the repeat is a pointer.
+            sig = (svc.product, svc.version, tuple(sorted(f.cve_id for f in svc.findings)),
+                   tuple(a["product"] for a in svc.apps))
+            if svc.findings and sig in shown_sig:
+                c.print()
+                c.rule(f"[bold bright_white]PORT {svc.port}[/]", style="blue")
+                c.print(Text("▶ ", style="bold blue") + Text(f"{svc.port}/{svc.proto}", style="bold cyan")
+                        + Text(f"   {svc.product} {svc.version}".rstrip(), style="bold bright_white"))
+                c.print(f"    [dim]same product and findings as port {shown_sig[sig]} - see above[/]")
+                continue
+            if svc.findings:
+                shown_sig[sig] = svc.port
             _render_service(c, svc, policy, max_cves, verbose, seen_enum)
         # A port nmap NAMED (product string) but searchmap could not map to a
         # CPE is not "unidentified": nmap told us what it is, we just have no
@@ -206,12 +229,16 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
             seen.append(re.sub(r"^https?://[^/]+", "", fp["url"]) or "/")
         elif fp.get("cn"):
             seen.append(f"cert:{fp['cn']}")
+    seen = [x for x in dict.fromkeys(seen) if x != "/"]
     if seen:
-        c.print(f"    [dim]seen      {' · '.join(dict.fromkeys(seen))}[/]")
+        c.print(f"    [dim]seen      {' · '.join(seen)}[/]")
     if svc.apps:
         bits = []
         for a in svc.apps:
             lab = f"{a['product']} {a['version']}".strip()
+            if a.get("client"):
+                bits.append(f"[dim]{lab} (browser-side library, not checked)[/]")
+                continue
             tail = a["source"] + ("" if a.get("known", True) else ", no CVE data by that name")
             bits.append(f"[bold bright_white]{lab}[/] [dim]({tail})[/]")
         c.print(f"    [bold magenta]app[/]       {'  ·  '.join(bits)}")
@@ -224,12 +251,21 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     if svc.creds_tested:
         c.print(f"    [bold green]VALID[/]     [green]{' · '.join(svc.creds_tested[:4])}[/]")
 
+    if svc.port_leads:
+        c.print(f"    [bold yellow]port lead[/] product not identified - these exploits target port {svc.port} by default "
+                f"[dim](Metasploit index, lookup only)[/]")
+        for m in svc.port_leads[:5]:
+            c.print(f"      [green]{m['module']}[/]  [dim]{m['name']}  {' '.join(m['cves'][:3])}[/]")
     applicable = [f for f in svc.findings if f.confidence != Confidence.NOT_APPLICABLE]
     # default view = high/critical only; -v reveals medium/low ("deep results")
     shown = applicable if verbose else [f for f in applicable if _hi_sev(f)]
     if applicable:
         _cve_table(c, svc, applicable, shown, max_cves, verbose)
-        if svc.product and not svc.version:
+        if svc.port_leads:
+            c.print("    [yellow]⚠ these are leads from the port number, not an identification.[/] "
+                    "Work out what is listening, then:")
+            c.print(f"      [dim]re-check:[/] searchmap <same target or --xml> --set {svc.port}='<product> <version>'")
+        elif svc.product and not svc.version:
             _version_hint(c, svc)
     elif svc.product:
         c.print("    [dim]CVEs      none applicable for this exact version[/]")
@@ -341,7 +377,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     t.add_column("impact", no_wrap=True)
     t.add_column("CVSS", justify="right", no_wrap=True)
     t.add_column("KEV", no_wrap=True)
-    t.add_column("exp", justify="right", no_wrap=True)
+    t.add_column("exp", no_wrap=True)
     t.add_column("what it is", no_wrap=True, overflow="ellipsis", ratio=1)
     # RANKING CHANGE 2026-11-29 (revertable): the per-service table follows
     # the same order as the attack surface, so wildcard possibles sink here too.
@@ -355,7 +391,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
             _impact_label(f),
             cvss,
             Text("KEV", style="bold red") if f.kev else Text("", style="dim"),
-            Text(str(len(f.exploits)), style="green") if f.exploits else Text("0", style="dim"),
+            _exp_cell(f),
             (f"[{f.component}] " if f.component else "") + " ".join((f.description or "").split()),
         )
     c.print(t)
@@ -377,7 +413,8 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
     title = "ATTACK SURFACE — start here (ranked per host)"
     c.rule(f"[bold bright_white]{title}{'  [deep results]' if verbose else ''}[/]", style="red")
     if not verbose:
-        c.print("  [dim]high-confidence IDs · high/critical severity only — add -v for the rest[/]")
+        c.print("  [dim]high/critical severity · versioned services, plus unversioned ones with a known-exploited "
+                "or exploit-backed CVE — add -v for the rest[/]")
 
     # one ranked block per host; hosts ordered by their best finding.
     # default view: only HIGH-id services and high/critical findings (cut exam noise)
@@ -386,9 +423,15 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
     for h in result.hosts:
         finds, port_of, svc_of = [], {}, {}
         for s in h.services:
-            if not verbose and s.confidence != "HIGH":
-                continue
+            # RANKING CHANGE 2026-12-03 (revertable): a service without a
+            # version used to be left out of this table altogether. Its
+            # findings are admitted when there is hard evidence the bug is
+            # used: on the KEV list, or an exploit on disk / a Metasploit
+            # module. Revert: restore the plain `continue` for non-HIGH ids.
+            lead_only = not verbose and s.confidence != "HIGH"
             for f in s.findings:
+                if lead_only and not (f.kev or any(e.edb_id or e.is_metasploit for e in f.exploits)):
+                    continue
                 if f.confidence == Confidence.NOT_APPLICABLE:
                     continue
                 if not verbose and not _hi_sev(f):
@@ -476,10 +519,10 @@ def _key(c: Console) -> None:
     c.print("          [dim]? = CWE and vector disagree, read the advisory.  DoS = no shell, off-limits on the exam[/]")
     c.print("  [bold]need[/]    what you must already have:  "
             "unauth · creds (user/admin) · local (need shell) · + user-interaction")
-    c.print("  [bold]exp[/]     public exploits for that CVE: Exploit-DB, Metasploit modules, NVD exploit links.  [dim]0 = none known[/]")
+    c.print("  [bold]exp[/]     how many public exploits, and the best kind: edb = on disk in Exploit-DB · msf = Metasploit module · link = reference only")
     c.print("  [bold]exploit[/] searchsploit -x <id> = on disk in Exploit-DB  ·  msf <module> = a Metasploit module exists "
             "[dim](lookup only)[/]  ·  link = reference only")
     c.print("  [bold]KEV[/]     on CISA's Known Exploited Vulnerabilities list: attackers really use it.  [dim]ranks it up[/]")
-    c.print("  [bold]ranked[/]  confirmed/likely first; then KEV, a public exploit, CVSS; weak and DoS last.")
+    c.print("  [bold]ranked[/]  confirmed/likely first, plus unverified ones that are KEV with an exploit; then KEV, exploit, CVSS; weak and DoS last.")
     c.print("  [bold]detail[/]  [dim]searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]")
     c.print()

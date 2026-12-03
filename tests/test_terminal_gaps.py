@@ -169,13 +169,11 @@ def test_whatweb_json_is_parsed_and_generic_plugins_skipped():
 
 def test_pairings_fix_transport_and_component_banners():
     from smap.intelligence.engine import apply_pairings
-    salt = Service(4506, "tcp", "zmtp", product="ZeroMQ ZMTP", version="2.0")
     ajp = Service(8009, "tcp", "ajp13", product="Apache Jserv", version="1.3")
     webmin = Service(10000, "tcp", "http", product="MiniServ", version="1.890")
     other = Service(5555, "tcp", "zmtp", product="ZeroMQ ZMTP", version="2.0")
-    for s in (salt, ajp, webmin, other):
+    for s in (ajp, webmin, other):
         apply_pairings(s)
-    assert (salt.product, salt.version) == ("SaltStack Salt", "")
     assert (ajp.product, ajp.version) == ("Apache Tomcat", "")
     assert (webmin.product, webmin.version) == ("Webmin", "1.890")
     assert other.product == "ZeroMQ ZMTP"
@@ -195,3 +193,53 @@ def test_msf_lookup_reads_the_metadata_index(tmp_path):
         "post_y": {"type": "post", "fullname": "post/y", "name": "Y", "references": ["CVE-2020-0001"]}}))
     table = msf._by_cve.__wrapped__(str(idx))
     assert table == {"CVE-2020-0001": [("exploit/linux/misc/x", "X RCE")]}
+
+
+def test_msf_port_index_skips_crowded_ports_and_dos(tmp_path):
+    import json
+    from smap.intelligence import msf
+    mods = {f"m{i}": {"type": "exploit", "fullname": f"exploit/x/{i}", "name": "n", "rport": 80,
+                      "references": []} for i in range(30)}
+    mods["salt"] = {"type": "exploit", "fullname": "exploit/linux/misc/salt", "name": "Salt RCE",
+                    "rport": 4506, "references": ["CVE-2020-11651"]}
+    mods["dos"] = {"type": "auxiliary", "fullname": "auxiliary/dos/x", "name": "d", "rport": 4506, "references": []}
+    idx = tmp_path / "m.json"; idx.write_text(json.dumps(mods))
+    table = msf._by_port.__wrapped__(str(idx))
+    assert [m["module"] for m in table[4506]] == ["exploit/linux/misc/salt"]
+    assert len(table[80]) == 30 and len(table[80]) > msf.CROWDED
+
+
+def test_client_side_library_is_listed_but_not_checked():
+    from smap.fingerprint import apps
+    svc = Service(80, "tcp", "http", product="nginx", version="1.16.1")
+    apps.add_app(svc, "JQuery", "1.8.3", "whatweb")
+    apps.add_app(svc, "Mezzanine", "", "page title")
+    assert [a["client"] for a in svc.apps] == [True, False]
+
+
+def test_impact_wording_access_control_and_local_rce():
+    assert classify_impact([], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                           "allows attackers to bypass access control mechanisms in the admin panel") == "auth bypass"
+    assert classify_impact(["CWE-78"], "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+                           "command injection via a crafted process name") == "privesc"
+
+
+def test_duplicate_service_is_collapsed_to_a_pointer():
+    def mk(port):
+        s = Service(port, "tcp", "http", product="nginx", version="1.16.1", host_ip="10.10.10.5")
+        s.findings = [CveFinding("CVE-2000-0009", confidence=Confidence.CONFIRMED, cvss_score=9.0,
+                                 cvss_severity="CRITICAL", description="x")]
+        return s
+    out = _render([mk(80), mk(8000)])
+    assert "same product and findings as port 80" in out
+    assert out.split("ATTACK SURFACE")[0].count("CVE-2000-0009") == 1
+
+
+def test_unverified_kev_with_exploit_joins_the_top_tier():
+    from smap.core.models import ExploitRef
+    lead = CveFinding("CVE-K", confidence=Confidence.POSSIBLE, cvss_score=9.8, kev=True,
+                      cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", cwe=["CWE-287"])
+    lead.exploits = [ExploitRef("x", "Metasploit", path="exploit/x", is_metasploit=True)]
+    plain = CveFinding("CVE-U", confidence=Confidence.POSSIBLE, cvss_score=9.8)
+    conf = CveFinding("CVE-C", confidence=Confidence.CONFIRMED, cvss_score=7.0)
+    assert [f.cve_id for f in sorted([plain, conf, lead], key=lambda f: f.priority)] == ["CVE-K", "CVE-C", "CVE-U"]

@@ -35,6 +35,45 @@ def _by_cve(index: str = INDEX) -> dict:
     return out
 
 
+# A port this many modules target by default is a generic port (80, 443, 445):
+# the list says nothing about what is listening, so it is not offered.
+CROWDED = 15
+
+
+@lru_cache(maxsize=1)
+def _by_port(index: str = INDEX) -> dict:
+    out: dict[int, list[dict]] = {}
+    try:
+        data = json.load(open(index, encoding="utf-8"))
+    except (OSError, ValueError):
+        return out
+    for mod in data.values():
+        if mod.get("type") not in ("exploit", "auxiliary") or not mod.get("rport"):
+            continue
+        if (mod.get("fullname") or "").startswith("auxiliary/dos/"):
+            continue
+        try:
+            port = int(mod["rport"])
+        except (TypeError, ValueError):
+            continue
+        out.setdefault(port, []).append({
+            "module": mod.get("fullname", ""), "name": mod.get("name", ""),
+            "cves": [r.upper() for r in (mod.get("references") or [])
+                     if isinstance(r, str) and r.upper().startswith("CVE-")]})
+    return out
+
+
+def by_port(port: int) -> list[dict]:
+    """Modules whose DEFAULT target port is this one. The framework's index is
+    maintained upstream and updated with the package, so this is a port ->
+    known-exploit database nobody here has to keep by hand. Empty for crowded
+    generic ports."""
+    mods = _by_port().get(int(port), [])
+    if not mods or len(mods) > CROWDED:
+        return []
+    return sorted(mods, key=lambda m: (not m["module"].startswith("exploit"), m["module"]))
+
+
 def available() -> bool:
     return os.path.exists(INDEX)
 

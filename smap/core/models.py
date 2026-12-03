@@ -61,7 +61,8 @@ _CWE_IMPACT = [
 ]
 _DESC_IMPACT = [
     (r"remote code execution|execute arbitrary (?:code|commands?)|command injection|arbitrary command", "RCE"),
-    (r"authentication bypass|bypass authentication|without authentication", "auth bypass"),
+    (r"authentication bypass|bypass authentication|without authentication|"
+     r"bypass access control|access control bypass|improper access control", "auth bypass"),
     (r"sql injection", "SQLi"),
     (r"(?:directory|path) traversal|arbitrary file (?:read|disclosure)|local file inclusion", "file read"),
     (r"arbitrary file upload|unrestricted (?:file )?upload", "upload"),
@@ -82,6 +83,13 @@ def classify_impact(cwes, vector: str, description: str) -> str:
     c, i, a = vec("C"), vec("I"), vec("A")
     scope_dos = c in ("N", "L") and i in ("N", "L") and a == "H"   # only availability suffers
 
+    local = bool(re.search(r"/AV:[LP]", v))        # needs a shell already
+    word = _impact_word(cwes, c, i, a, scope_dos, description)
+    # code execution that needs local access is privilege escalation in practice
+    return "privesc" if (local and word in ("RCE", "RCE?")) else word
+
+
+def _impact_word(cwes, c, i, a, scope_dos, description) -> str:
     word = ""
     for cws, w in _CWE_IMPACT:
         if any(x in cws for x in (cwes or [])):
@@ -223,6 +231,14 @@ class CveFinding:
         # HTTP/2 Rapid Reset DoS (CVSS 7.5, EPSS 100%, 3 exploits) at #1 on
         # the attack surface; it cannot give a shell and DoS is off-limits on
         # the exam. To revert: delete the two lines below.
+        # RANKING CHANGE 2026-12-03 (revertable): an unverified match joins the
+        # top tier when there is hard evidence the bug is used: it is on the
+        # KEV list AND an exploit is on disk or a Metasploit module exists.
+        # Without this a known-exploited RCE on a service that hides its
+        # version sits below every versioned finding. Revert: delete this if.
+        if (tier == 1 and self.confidence == Confidence.POSSIBLE and self.kev
+                and any(e.edb_id or e.is_metasploit for e in self.exploits)):
+            tier = 0
         if self.is_dos:
             tier = max(tier, 3)
         return (tier, -self.actionability)
@@ -277,6 +293,9 @@ class Service:
     # applications found ON this port besides the server software:
     # [{"product", "version", "source"}] - each gets its own CVE lookup
     apps: list[dict] = field(default_factory=list)
+    # Metasploit modules whose default port is this one, when the product
+    # itself could not be identified: [{"module", "name", "cves"}]
+    port_leads: list[dict] = field(default_factory=list)
 
     @property
     def banner(self) -> str:

@@ -46,6 +46,17 @@ _WW_GENERIC = {
     "object", "probably", "md5", "footer-hash", "header-hash", "tag-hash", "content-language",
     "x-content-type-options", "x-permitted-cross-domain-policies", "html", "prototype", "lightbox",
 }
+# Files the BROWSER downloads and runs. Their CVEs are browser-side (XSS in a
+# page that passes attacker input to the library); they are not flaws in the
+# server and give no access to it. Listed on the port, never looked up.
+_CLIENT_SIDE = {
+    "jquery", "jquery ui", "jquery mobile", "bootstrap", "modernizr", "angularjs", "angular", "react",
+    "vue", "vue.js", "font awesome", "fontawesome", "lightbox", "prototype", "moment", "moment.js",
+    "underscore", "underscore.js", "backbone", "backbone.js", "d3", "popper", "swiper", "select2",
+    "datatables", "lodash", "handlebars", "mustache", "knockout", "ember", "dojo", "yui", "mootools",
+    "scriptaculous", "requirejs", "google analytics", "google font api", "google fonts", "cloudflare",
+    "recaptcha", "html5shiv", "respond", "slick", "owl carousel", "animate.css", "normalize.css",
+}
 WHATWEB_TIMEOUT = 40
 
 
@@ -67,7 +78,8 @@ def add_app(svc: Service, product: str, version: str, source: str) -> None:
             if version and not a["version"]:
                 a["version"], a["source"] = version, source
             return
-    svc.apps.append({"product": product, "version": version or "", "source": source})
+    svc.apps.append({"product": product, "version": version or "", "source": source,
+                     "client": product.lower() in _CLIENT_SIDE})
 
 
 def title_candidates(title: str) -> list[tuple[str, str]]:
