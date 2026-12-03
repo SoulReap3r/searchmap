@@ -19,6 +19,15 @@ class Confidence(str, Enum):
         return {"CONFIRMED": 0, "PROBABLE": 1, "POSSIBLE": 2,
                 "UNKNOWN": 3, "NOT_APPLICABLE": 4}[self.value]
 
+    @property
+    def word(self) -> str:
+        """The word the reports print. The enum names stayed (JSON, tests)
+        but 'probable' and 'possible' read as near-synonyms, so the display
+        says what each one is: the version is confirmed in range, likely in
+        range (one-sided bound), or unverified (product only)."""
+        return {"CONFIRMED": "confirmed", "PROBABLE": "likely", "POSSIBLE": "unverified",
+                "UNKNOWN": "unverified", "NOT_APPLICABLE": "not affected"}[self.value]
+
 
 # CWE -> impact word. NVD tags most CVEs with one or two CWEs; these are the
 # ones that say what an attacker gets. Order matters where a CVE has several:

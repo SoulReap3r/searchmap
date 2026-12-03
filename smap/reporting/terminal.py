@@ -59,9 +59,9 @@ def _fmt_cred(c: str) -> str:
 
 def _conf_label(f) -> Text:
     """RANKING CHANGE 2026-11-29 (revertable): a POSSIBLE from a wildcard NVD
-    range is marked possible* so the reader can tell it from a real range that
+    range is marked with * (unverified*) so the reader can tell it from a real range that
     merely could not be compared. Revert: return the plain lower-cased value."""
-    lab = f.confidence.value.lower() + ("*" if getattr(f, "weak", "") else "")
+    lab = f.confidence.word + ("*" if getattr(f, "weak", "") else "")
     return Text(lab, style=_CONF_STYLE[f.confidence.value])
 
 
@@ -139,7 +139,9 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
                     verbose: bool = False, seen_enum: set | None = None) -> None:
     seen_enum = seen_enum if seen_enum is not None else set()
     idc = svc.confidence
-    head = Text("\n▶ ", style="bold blue")
+    c.print()
+    c.rule(style="dim", characters="·")
+    head = Text("▶ ", style="bold blue")
     head.append(f"{svc.port}/{svc.proto}", style="bold cyan")
     head.append("   ")
     head.append(f"{svc.product or svc.name} {svc.version}".strip(), style="bold bright_white")
@@ -229,8 +231,8 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     dos = sum(1 for f in applicable if f.is_dos)
     hidden = len(applicable) - len(shown)
     parts = [f"[bold red]{n(Confidence.CONFIRMED)} confirmed[/]",
-             f"[dark_orange3]{n(Confidence.PROBABLE)} probable[/]",
-             f"[yellow]{n(Confidence.POSSIBLE) + n(Confidence.UNKNOWN)} possible[/]"]
+             f"[dark_orange3]{n(Confidence.PROBABLE)} likely[/]",
+             f"[yellow]{n(Confidence.POSSIBLE) + n(Confidence.UNKNOWN)} unverified[/]"]
     if dos:
         parts.append(f"[dim]{dos} DoS (no use on the exam)[/]")
     tail = f"  [dim]· {hidden} medium/low hidden (-v)[/]" if hidden and not verbose else ""
@@ -335,7 +337,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
             continue
         top = finds[0]
         c.print(f"\n  [bold cyan]{h.ip}[/]  [dim]top: {top.cve_id} "
-                f"CVSS {top.cvss_score} ({top.confidence.value.lower()})[/]")
+                f"CVSS {top.cvss_score} ({top.confidence.word})[/]")
         # full-width action table: what to run + what you need (incl. default creds)
         t = Table(box=box.SIMPLE_HEAD, padding=(0, 1), expand=True, show_edge=False, pad_edge=False)
         t.add_column("#", justify="right", style="dim", no_wrap=True)
@@ -373,15 +375,15 @@ def _key(c: Console) -> None:
     C = _CONF_STYLE
     c.print()
     c.rule("[bold bright_white]KEY[/]", style="dim")
-    c.print("  [bold]match[/]   how well the detected version fits NVD's affected range.  "
+    c.print("  [bold]match[/]   is the detected version inside NVD's affected range?  "
             "[bold yellow]Not proof it is exploitable[/] - testing shows that.")
-    c.print(f"          [{C['CONFIRMED']}]confirmed[/]  exact version pin, or inside a range with both ends        "
+    c.print(f"          [{C['CONFIRMED']}]confirmed[/]    yes: exact version pin, or a range with both ends       "
             "[dim]-> test these first[/]")
-    c.print(f"          [{C['PROBABLE']}]probable[/]   inside a range with one end only, e.g. '< 1.23.2'          "
-            "[dim]-> likely; check the advisory[/]")
-    c.print(f"          [{C['POSSIBLE']}]possible[/]   product matches; version unknown or not comparable         "
+    c.print(f"          [{C['PROBABLE']}]likely[/]       yes, but the range has one end only, e.g. '< 1.23.2'   "
+            "[dim]-> check the advisory for the condition[/]")
+    c.print(f"          [{C['POSSIBLE']}]unverified[/]   can't say: product matches, version unknown/not comparable "
             "[dim]-> a lead; get the exact version[/]")
-    c.print(f"          [{C['POSSIBLE']}]possible*[/]  NVD gives no version bound at all (weak)                   "
+    c.print(f"          [{C['POSSIBLE']}]unverified*[/]  can't say: NVD gives no version bound at all (weak)       "
             "[dim]-> ranked last[/]")
     c.print("  [bold]impact[/]  what you get if it fires:  "
             "[bold red]RCE[/] · [bold red]upload[/] · [red]SQLi[/] · [red]auth bypass[/] · [red]privesc[/] · "
@@ -391,6 +393,6 @@ def _key(c: Console) -> None:
             "unauth · creds (user/admin) · local (need shell) · + user-interaction")
     c.print("  [bold]exp[/]     public exploits found for that CVE (Exploit-DB).  [dim]0 = write or adapt your own[/]")
     c.print("  [bold]EPSS[/]    chance of exploitation in the wild within 30 days.  [dim]tie-breaker only[/]")
-    c.print("  [bold]ranked[/]  confirmed/probable first, then public exploit + CVSS; possible* and DoS last.")
+    c.print("  [bold]ranked[/]  confirmed/likely first, then public exploit + CVSS; unverified* and DoS last.")
     c.print("  [bold]detail[/]  [dim]searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]")
     c.print()
