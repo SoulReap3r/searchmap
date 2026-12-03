@@ -14,7 +14,7 @@ from defusedxml import ElementTree as ET
 
 from ..core.models import Host, Service
 
-TOP_PORTS = 1000
+TOP_PORTS = 4000
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}")
 
 

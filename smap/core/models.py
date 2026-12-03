@@ -28,6 +28,11 @@ class Confidence(str, Enum):
         return {"CONFIRMED": "confirmed", "PROBABLE": "likely", "POSSIBLE": "unverified",
                 "UNKNOWN": "unverified", "NOT_APPLICABLE": "not affected"}[self.value]
 
+    def word_for(self, weak: str = "") -> str:
+        """A weak POSSIBLE (NVD gives no version bound) gets its own word,
+        not a starred copy of 'unverified'."""
+        return "weak" if (weak and self == Confidence.POSSIBLE) else self.word
+
 
 # CWE -> impact word. NVD tags most CVEs with one or two CWEs; these are the
 # ones that say what an attacker gets. Order matters where a CVE has several:

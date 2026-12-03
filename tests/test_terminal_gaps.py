@@ -98,3 +98,9 @@ def test_report_prints_a_key_and_impact_column():
     assert "DoS-only finding(s) left out" in out
     body = out.split("ATTACK SURFACE")[1]
     assert "CVE-2000-0001" in body and "CVE-2000-0002" not in body.split("KEY")[0]
+
+
+def test_weak_has_its_own_word():
+    assert Confidence.POSSIBLE.word_for("no version bound in NVD") == "weak"
+    assert Confidence.POSSIBLE.word_for("") == "unverified"
+    assert Confidence.PROBABLE.word_for("x") == "likely"

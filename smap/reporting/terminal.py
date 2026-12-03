@@ -59,9 +59,9 @@ def _fmt_cred(c: str) -> str:
 
 def _conf_label(f) -> Text:
     """RANKING CHANGE 2026-11-29 (revertable): a POSSIBLE from a wildcard NVD
-    range is marked with * (unverified*) so the reader can tell it from a real range that
+    range is labelled 'weak' so the reader can tell it from a real range that
     merely could not be compared. Revert: return the plain lower-cased value."""
-    lab = f.confidence.word + ("*" if getattr(f, "weak", "") else "")
+    lab = f.confidence.word_for(getattr(f, "weak", ""))
     return Text(lab, style=_CONF_STYLE[f.confidence.value])
 
 
@@ -227,12 +227,15 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
 
 def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
                max_cves: int, verbose: bool) -> None:
-    n = lambda conf: sum(1 for f in applicable if f.confidence == conf and not f.is_dos)
+    n = lambda conf, w=None: sum(1 for f in applicable if f.confidence == conf and not f.is_dos
+                                 and (w is None or bool(f.weak) == w))
     dos = sum(1 for f in applicable if f.is_dos)
     hidden = len(applicable) - len(shown)
     parts = [f"[bold red]{n(Confidence.CONFIRMED)} confirmed[/]",
              f"[dark_orange3]{n(Confidence.PROBABLE)} likely[/]",
-             f"[yellow]{n(Confidence.POSSIBLE) + n(Confidence.UNKNOWN)} unverified[/]"]
+             f"[yellow]{n(Confidence.POSSIBLE, False) + n(Confidence.UNKNOWN)} unverified[/]"]
+    if n(Confidence.POSSIBLE, True):
+        parts.append(f"[dim yellow]{n(Confidence.POSSIBLE, True)} weak[/]")
     if dos:
         parts.append(f"[dim]{dos} DoS (no use on the exam)[/]")
     tail = f"  [dim]· {hidden} medium/low hidden (-v)[/]" if hidden and not verbose else ""
@@ -377,14 +380,13 @@ def _key(c: Console) -> None:
     c.rule("[bold bright_white]KEY[/]", style="dim")
     c.print("  [bold]match[/]   is the detected version inside NVD's affected range?  "
             "[bold yellow]Not proof it is exploitable[/] - testing shows that.")
-    c.print(f"          [{C['CONFIRMED']}]confirmed[/]    yes: exact version pin, or a range with both ends       "
-            "[dim]-> test these first[/]")
-    c.print(f"          [{C['PROBABLE']}]likely[/]       yes, but the range has one end only, e.g. '< 1.23.2'   "
-            "[dim]-> check the advisory for the condition[/]")
-    c.print(f"          [{C['POSSIBLE']}]unverified[/]   can't say: product matches, version unknown/not comparable "
-            "[dim]-> a lead; get the exact version[/]")
-    c.print(f"          [{C['POSSIBLE']}]unverified*[/]  can't say: NVD gives no version bound at all (weak)       "
-            "[dim]-> ranked last[/]")
+    rows = [(f"[{C['CONFIRMED']}]confirmed[/]  ", "yes: exact version pin, or a range with both ends", "test these first"),
+            (f"[{C['PROBABLE']}]likely[/]     ", "yes, but the range has one end only, e.g. '< 1.23.2'", "check the advisory for the condition"),
+            (f"[{C['POSSIBLE']}]unverified[/] ", "can't say: NVD has a range, but our version is unknown", "a lead; get the exact version"),
+            (f"[dim {C['POSSIBLE']}]weak[/]       ", "can't say: NVD lists no affected versions at all", "ranked last; usually noise")]
+    w = max(len(r[1]) for r in rows)
+    for lab, what, todo in rows:
+        c.print(f"          {lab}  {what:<{w}}  [dim]-> {todo}[/]")
     c.print("  [bold]impact[/]  what you get if it fires:  "
             "[bold red]RCE[/] · [bold red]upload[/] · [red]SQLi[/] · [red]auth bypass[/] · [red]privesc[/] · "
             "[dark_orange3]file read[/] · [yellow]info leak[/] · [yellow]XSS[/] · [dim]DoS[/]")
@@ -393,6 +395,6 @@ def _key(c: Console) -> None:
             "unauth · creds (user/admin) · local (need shell) · + user-interaction")
     c.print("  [bold]exp[/]     public exploits found for that CVE (Exploit-DB).  [dim]0 = write or adapt your own[/]")
     c.print("  [bold]EPSS[/]    chance of exploitation in the wild within 30 days.  [dim]tie-breaker only[/]")
-    c.print("  [bold]ranked[/]  confirmed/likely first, then public exploit + CVSS; unverified* and DoS last.")
+    c.print("  [bold]ranked[/]  confirmed/likely first, then public exploit + CVSS; weak and DoS last.")
     c.print("  [bold]detail[/]  [dim]searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]")
     c.print()
