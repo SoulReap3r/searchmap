@@ -179,7 +179,7 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     seen_enum = seen_enum if seen_enum is not None else set()
     idc = svc.confidence
     c.print()
-    c.rule(style="blue")
+    c.rule(f"[bold bright_white]PORT {svc.port}[/]", style="blue")
     head = Text("▶ ", style="bold blue")
     head.append(f"{svc.port}/{svc.proto}", style="bold cyan")
     head.append("   ")
