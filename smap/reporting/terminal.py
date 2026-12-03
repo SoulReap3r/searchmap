@@ -50,6 +50,24 @@ def _short_prereq(f) -> str:
     return base
 
 
+MAX_WIDTH = 150
+
+
+def _short(text: str, limit: int = 88) -> str:
+    """First sentence of an NVD description, trimmed. The full text is one
+    `searchmap cve <ID>` away; the table only needs enough to recognise it."""
+    t = " ".join((text or "").split())
+    m = re.search(r"(?<=[a-z0-9)\]])\. (?=[A-Z])", t)
+    if m and m.start() > 30:
+        t = t[:m.start() + 1]
+    return t if len(t) <= limit else t[:limit - 1].rstrip() + "…"
+
+
+def _label(c: Console, name: str, rest: str = "") -> None:
+    """One consistent block heading inside a port section."""
+    c.print(f"\n  [bold white on grey23] {name} [/]  {rest}".rstrip())
+
+
 def _exp_cell(f) -> Text:
     """Count plus the best kind: edb (on disk) > msf (module) > link."""
     if not f.exploits:
@@ -128,14 +146,16 @@ def _is_bare(svc: Service) -> bool:
 
 
 def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
-           max_cves: int = 8, no_color: bool = False, verbose: bool = False) -> None:
+           max_cves: int = 6, no_color: bool = False, verbose: bool = False) -> None:
     c = Console(no_color=no_color, highlight=False)
     # Some terminals and multiplexer panes report a few more columns than
     # they draw, and every full-width row then wraps by two or three
     # characters. Leave a small margin on a real terminal; piped output and
     # an explicit width are left alone.
+    # ...and cap it: on a 300-column pane a table stretched edge to edge is
+    # mostly empty space and long descriptions, which is what made it hard to read.
     if c.is_terminal and c.width > 60:
-        c = Console(no_color=no_color, highlight=False, width=c.width - 4)
+        c = Console(no_color=no_color, highlight=False, width=min(c.width - 4, MAX_WIDTH))
     c.print()
     c.print(Text(" searchmap ", style="bold white on blue") +
             Text(f" v{result.tool_version}", style="bold") +
@@ -176,8 +196,11 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
         # the banner-grab advice for ports nmap really could not name.
         named = [s for s in bare if s.product]
         unnamed = [s for s in bare if not s.product]
+        if named or unnamed:
+            c.print()
+            c.rule("[bold bright_white]OTHER OPEN PORTS[/]", style="blue")
         if named:
-            c.print("\n    [bold]named, no CVE match[/] [dim]· nmap identified these; searchmap has no CVE data "
+            c.print("    [bold]named, no CVE match[/] [dim]· nmap identified these; searchmap has no CVE data "
                     "for the product - search it by hand[/]")
             for s in named:
                 what = f"{s.product} {s.version}".strip()
@@ -222,7 +245,8 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
             cpe_short = f"{cc.vendor}:{cc.product}"
         except ValueError:
             cpe_short = svc.resolved_cpe
-        c.print(f"    [dim]cpe       {cpe_short}  ·  {svc.cpe_source}[/]")
+        if verbose or svc.cpe_source not in ("alias/NVD", ""):
+            c.print(f"    [dim]cpe       {cpe_short}  ·  {svc.cpe_source}[/]")
     seen = []
     for fp in svc.fingerprints:
         if fp.get("url"):
@@ -252,43 +276,34 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
         c.print(f"    [bold green]VALID[/]     [green]{' · '.join(svc.creds_tested[:4])}[/]")
 
     if svc.port_leads:
-        c.print(f"    [bold yellow]port lead[/] product not identified - these exploits target port {svc.port} by default "
-                f"[dim](Metasploit index, lookup only)[/]")
+        _label(c, "PORT LEAD", f"[yellow]product not identified[/] [dim]· exploits that target port {svc.port} "
+                                 f"by default (Metasploit index, lookup only)[/]")
         for m in svc.port_leads[:5]:
-            c.print(f"      [green]{m['module']}[/]  [dim]{m['name']}  {' '.join(m['cves'][:3])}[/]")
+            c.print(f"    [green]{m['module']}[/]")
+            c.print(f"      [dim]{m['name']} · {' '.join(m['cves'][:3])}[/]")
     applicable = [f for f in svc.findings if f.confidence != Confidence.NOT_APPLICABLE]
     # default view = high/critical only; -v reveals medium/low ("deep results")
     shown = applicable if verbose else [f for f in applicable if _hi_sev(f)]
     if applicable:
         _cve_table(c, svc, applicable, shown, max_cves, verbose)
         if svc.port_leads:
-            c.print("    [yellow]⚠ these are leads from the port number, not an identification.[/] "
-                    "Work out what is listening, then:")
-            c.print(f"      [dim]re-check:[/] searchmap <same target or --xml> --set {svc.port}='<product> <version>'")
+            c.print(f"    [yellow]⚠ a lead from the port number, not an identification[/] [dim]· once you know "
+                    f"what it is:[/] --set {svc.port}='<product> <version>'")
         elif svc.product and not svc.version:
             _version_hint(c, svc)
     elif svc.product:
-        c.print("    [dim]CVEs      none applicable for this exact version[/]")
+        c.print("\n    [dim]no CVEs apply to this exact version[/]")
     for a in svc.apps:
         if a.get("known") and not a["version"]:
-            c.print(f"    [yellow]⚠ {a['product']}: version unknown[/] - its CVEs above are for the product, "
-                    f"not your build.  [dim]re-check:[/] --app {svc.port}='{a['product']} <version>'")
-    app_ex = [(a["product"], e) for a in svc.apps for e in a.get("exploits", [])]
-    if app_ex:
-        c.print("\n    [bold]public exploits[/] [dim](application)[/]")
-        for prod, e in app_ex[:6]:
-            c.print(f"    [green]{e.edb_id:<7}[/] {e.title[:84]}   [dim]searchsploit -x {e.edb_id}[/]")
+            c.print(f"    [yellow]⚠ {a['product']} version unknown[/] [dim]· its CVEs are per product · re-check:[/] "
+                    f"--app {svc.port}='{a['product']} <version>'")
 
-    if svc.exploits:
-        c.print("\n    [bold]public exploits[/] [dim](product-level)[/]")
-        xt = Table(box=_DOT_HEAD, padding=(0, 1), show_edge=False,
-                   pad_edge=False, expand=True)
-        xt.add_column("EDB", style="green", no_wrap=True)
-        xt.add_column("title", no_wrap=True, overflow="ellipsis", ratio=1)
-        xt.add_column("inspect", style="dim", no_wrap=True)
-        for e in svc.exploits[:4]:
-            xt.add_row(str(e.edb_id), e.title, f"searchsploit -x {e.edb_id}")
-        c.print(Padding(xt, (0, 0, 0, 4)))
+    # one exploit list: the application's first, then the server product's
+    exs = [e for a in svc.apps for e in a.get("exploits", [])] + list(svc.exploits)
+    if exs:
+        _label(c, "EXPLOITS", "[dim]Exploit-DB, by product name · inspect with searchsploit -x <id>[/]")
+        for e in exs[:6]:
+            c.print(f"    [green]{e.edb_id:<6}[/] {_short(e.title, 100)}")
 
     # enumeration — show each protocol's steps once per host (SMB on 139 & 445 is identical)
     steps = svc.enum_steps or registry.build_steps(svc, has_creds=False, lab=(policy.profile == "lab"))
@@ -302,25 +317,15 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     if steps:
         key = registry.protocol_key(svc) or "generic"
         if key in seen_enum:
-            c.print(f"\n    [dim]enumeration · {key} — same as above[/]")
+            c.print(f"\n    [dim]next steps: {key} - same commands as the earlier {key} port[/]")
         else:
             seen_enum.add(key)
             tag = "  [yellow](needs a credential - find one elsewhere first)[/]" if cred_only else ""
-            c.print(f"\n    [bold]enumeration[/] [dim]· {key}[/]{tag}")
-            et = Table(box=_DOT_HEAD, padding=(0, 1), show_edge=False,
-                       pad_edge=False, expand=True)
-            et.add_column("step", style="bright_white", no_wrap=True)
-            et.add_column("command", style="cyan", no_wrap=True,
-                          overflow="ellipsis", ratio=2)
-            if verbose:
-                et.add_column("look for", style="dim", no_wrap=True,
-                              overflow="ellipsis", ratio=1)
+            _label(c, "NEXT STEPS", f"[dim]{key}[/]{tag}")
+            # plain lines, never truncated: these are for copying
             for st in steps[:4]:
-                row = [st.what, st.command]
-                if verbose:
-                    row.append(st.look_for)
-                et.add_row(*row)
-            c.print(Padding(et, (0, 0, 0, 4)))
+                c.print(f"    [bright_white]{st.what}[/]" + (f"  [dim]· {st.look_for}[/]" if verbose and st.look_for else ""))
+                c.print(Text("      " + st.command, style="cyan"), soft_wrap=True)
 
 
 _VERSION_PROBES = {
@@ -338,10 +343,9 @@ def _version_hint(c: Console, svc: Service) -> None:
     key = registry.protocol_key(svc) or ""
     probe = _VERSION_PROBES.get(key, "").format(ip=svc.host_ip, port=svc.port)
     deep = f"nmap -sV --version-all -p {svc.port} {svc.host_ip}"
-    c.print(f"    [yellow]⚠ version unknown[/] - these are every CVE for the product, not for your build.")
-    c.print(f"      [dim]get it:[/]   {probe + '   ·   ' if probe else ''}{deep}"
-            f"   [dim]· your own host: read it from the package manager[/]")
-    c.print(f"      [dim]re-check:[/] searchmap <same target or --xml> --set {svc.port}='{svc.product} <version>'")
+    c.print(f"    [yellow]⚠ version unknown[/] [dim]· these are every CVE for the product, not for your build[/]")
+    c.print(f"      [dim]get it:[/]   {probe or deep}")
+    c.print(f"      [dim]re-check:[/] --set {svc.port}='{svc.product} <version>'")
 
 
 def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
@@ -356,9 +360,9 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     if n(Confidence.POSSIBLE, True):
         parts.append(f"[dim yellow]{n(Confidence.POSSIBLE, True)} weak[/]")
     if dos:
-        parts.append(f"[dim]{dos} DoS (no use on the exam)[/]")
+        parts.append(f"[dim]{dos} DoS[/]")
     tail = f"  [dim]· {hidden} medium/low hidden (-v)[/]" if hidden and not verbose else ""
-    c.print(f"\n    [bold]CVEs[/]  {' · '.join(parts)}{tail}  [dim]· key below[/]")
+    _label(c, "CVES", f"{' · '.join(parts)}{tail}")
 
     if not shown:
         c.print("    [dim]no high/critical-severity findings — use -v for medium/low[/]")
@@ -371,14 +375,15 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
 
     # full-width table; "what it is" fills the remaining space (KEV dropped to
     # give the description room)
-    t = Table(box=_DOT_HEAD, padding=(0, 1), expand=True, show_edge=False, pad_edge=False)
-    t.add_column("CVE", style="cyan", no_wrap=True)
-    t.add_column("match", no_wrap=True)
-    t.add_column("impact", no_wrap=True)
-    t.add_column("CVSS", justify="right", no_wrap=True)
-    t.add_column("KEV", no_wrap=True)
-    t.add_column("exp", no_wrap=True)
-    t.add_column("what it is", no_wrap=True, overflow="ellipsis", ratio=1)
+    t = Table(box=_DOT_HEAD, padding=(0, 1), expand=False, show_edge=False, pad_edge=False)
+    # fixed columns keep their width; only the description gives way
+    t.add_column("CVE", style="cyan", no_wrap=True, min_width=15)
+    t.add_column("match", no_wrap=True, min_width=10)
+    t.add_column("impact", no_wrap=True, min_width=11)
+    t.add_column("CVSS", justify="right", no_wrap=True, min_width=4)
+    t.add_column("KEV", no_wrap=True, min_width=3)
+    t.add_column("exp", no_wrap=True, min_width=6)
+    t.add_column("what it is", no_wrap=True, overflow="ellipsis", max_width=max(30, c.width - 72))
     # RANKING CHANGE 2026-11-29 (revertable): the per-service table follows
     # the same order as the attack surface, so wildcard possibles sink here too.
     shown = sorted(shown, key=lambda f: f.priority)
@@ -392,11 +397,11 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
             cvss,
             Text("KEV", style="bold red") if f.kev else Text("", style="dim"),
             _exp_cell(f),
-            (f"[{f.component}] " if f.component else "") + " ".join((f.description or "").split()),
+            Text((f"[{f.component}] " if f.component else "") + _short(f.description), style="grey70"),
         )
-    c.print(t)
+    c.print(Padding(t, (0, 0, 0, 4)))
     if len(shown) > max_cves:
-        c.print(f"    [dim]  … +{len(shown)-max_cves} more shown — see --format html / json for the full list[/]")
+        c.print(f"    [dim]… +{len(shown)-max_cves} more high/critical (--format html for all)[/]")
 
     # surface the single best exploit inline (the foothold)
     # the inline "top exploit" is the foothold hint: never a DoS, by finding or by title
@@ -468,7 +473,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         c.print(f"\n  [bold cyan]{h.ip}[/]  [dim]top: {top.cve_id} "
                 f"CVSS {top.cvss_score} ({top.confidence.word})[/]")
         # full-width action table: what to run + what you need (incl. default creds)
-        t = Table(box=_DOT_HEAD, padding=(0, 1), expand=True, show_edge=False, pad_edge=False)
+        t = Table(box=_DOT_HEAD, padding=(0, 1), expand=False, show_edge=False, pad_edge=False)
         t.add_column("#", justify="right", style="dim", no_wrap=True)
         t.add_column("port", style="cyan", no_wrap=True)
         t.add_column("CVE", style="bold", no_wrap=True)
@@ -476,7 +481,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         t.add_column("impact", no_wrap=True)
         t.add_column("CVSS", justify="right", no_wrap=True)
         t.add_column("exploit", style="green", no_wrap=True)
-        t.add_column("need", overflow="ellipsis", no_wrap=True, ratio=1)
+        t.add_column("need", overflow="ellipsis", no_wrap=True)
         for i, f in enumerate(finds[:per_host], 1):
             t.add_row(
                 str(i), str(port_of.get(id(f), "")), f.cve_id,
@@ -487,7 +492,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                 _exploit_cmd(f),
                 _need_col(f, svc_of.get(id(f))),
             )
-        c.print(t)
+        c.print(Padding(t, (0, 0, 0, 2)))
         if len(finds) > per_host:
             c.print(f"    [dim]… +{len(finds)-per_host} more on this host (-v / --format html)[/]")
     if dos_hidden:
