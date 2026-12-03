@@ -80,6 +80,9 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="PORT=PRODUCT VERSION",
                    help="you know what a port really runs: override nmap and re-check against that "
                         "(e.g. --set 53='NSD 4.1.10', --set 10.0.0.5:4506='SaltStack Salt 3000.1'). Repeatable")
+    p.add_argument("--app", dest="apps", action="append", default=[], metavar="PORT=APP VERSION",
+                   help="add an application you know runs ON a port, keeping the server product "
+                        "(e.g. --app 80='Mezzanine 4.2.0'). Repeatable")
     p.add_argument("--profile", choices=["exam", "lab"], default="exam")
     p.add_argument("--creds-test", action="store_true",
                    help="LAB ONLY — actively test default creds against web logins (wraps changeme)")
@@ -144,6 +147,19 @@ def cmd_scan(argv: list[str]) -> int:
     services = result.all_services
     print(f"[*] {len(result.hosts)} host(s), {len(services)} open service(s)", file=sys.stderr)
 
+    # stage 1b — evidence nmap already collected (-sC): page title, generator
+    from .fingerprint import apps as _apps
+    for s_ in services:
+        _apps.from_nmap_scripts(s_)
+    for ov in a.apps:
+        port, _, what = ov.partition("=")
+        toks = what.split()
+        import re as _re
+        ver = toks.pop() if len(toks) > 1 and _re.match(r"\d", toks[-1]) else ""
+        for s_ in services:
+            if port.strip().isdigit() and s_.port == int(port):
+                _apps.add_app(s_, " ".join(toks), ver, "operator --app")
+
     # stage 2 — active fingerprint
     if not a.no_fp and policy.allows("active_fingerprint"):
         webs = [s for s in services if web.is_web(s)]
@@ -158,7 +174,7 @@ def cmd_scan(argv: list[str]) -> int:
         print(line, file=sys.stderr)
 
     # stage 3 — intelligence
-    print(f"[*] correlating CVEs/exploits via NVD+EPSS+KEV+Exploit-DB"
+    print(f"[*] correlating CVEs/exploits via NVD+KEV+Exploit-DB"
           f"{' (offline cache)' if a.offline else ''}", file=sys.stderr)
     from .protocols import registry
     for svc in services:
@@ -166,7 +182,7 @@ def cmd_scan(argv: list[str]) -> int:
         recommend.for_service(svc)
         svc.enum_steps = registry.build_steps(svc, has_creds=a.deep_enum,
                                               lab=(a.profile == "lab"))
-    for src in ("NVD", "EPSS", "CISA-KEV", "Exploit-DB"):
+    for src in ("NVD", "CISA-KEV", "Exploit-DB"):
         sources.append(src)
 
     # optional lab-only stage — actively test default creds (wraps changeme)
@@ -211,7 +227,7 @@ def cmd_cve(argv: list[str]) -> int:
     p.add_argument("cve_id")
     p.add_argument("--offline", action="store_true")
     a = p.parse_args(argv)
-    from .intelligence import nvd, epss, cisa, exploitdb
+    from .intelligence import nvd, cisa, exploitdb
     cve = nvd.fetch_one(a.cve_id.upper(), offline=a.offline)
     if not cve:
         print(f"[!] {a.cve_id}: not found (or offline with no cache)")
@@ -220,13 +236,10 @@ def cmd_cve(argv: list[str]) -> int:
     kev, kdate = nvd.kev_inline(cve)
     if not kev and cisa.is_kev(a.cve_id.upper()):
         kev = True
-    e = epss.scores([a.cve_id.upper()], offline=a.offline).get(a.cve_id.upper(), {})
     print(f"\n{a.cve_id.upper()}   {cve.get('published','')[:10]}")
     print("=" * 66)
     print(nvd.description(cve))
     print(f"\nCVSS: {met['score']} {met['severity']} ({met['version']})  {met['vector']}")
-    if e:
-        print(f"EPSS: {e['epss']:.1%} (percentile {e['percentile']:.1%})")
     print(f"CISA KEV: {'YES — actively exploited' + (' ('+kdate+')' if kdate else '') if kev else 'no'}")
     if nvd.cwes(cve):
         print(f"CWE: {', '.join(nvd.cwes(cve))}")
@@ -248,6 +261,12 @@ def cmd_cve(argv: list[str]) -> int:
     for x in exs[:8]:
         print(f"  EDB-{x.edb_id}  {x.title}")
         print(f"    inspect: searchsploit -x {x.edb_id}   copy: searchsploit -m {x.edb_id}")
+    from .intelligence import msf
+    mods = msf.by_cve(a.cve_id.upper())
+    if mods:
+        print("Metasploit modules (lookup only):")
+        for m in mods[:6]:
+            print(f"  {m.path}  - {m.title}")
     exploit_refs = [r for r in nvd.references(cve) if any("exploit" in t.lower() for t in r["tags"])]
     if exploit_refs:
         print("PoC / exploit references (NVD):")
@@ -282,7 +301,7 @@ def cmd_research(argv: list[str]) -> int:
         kev = " KEV" if f.kev else ""
         exs = f" [{len(f.exploits)} exploit]" if f.exploits else ""
         print(f"  [{f.confidence.value:9}] {f.cve_id}  CVSS {f.cvss_score} "
-              f"EPSS {f.epss or 0:.0%}{kev}{exs}")
+              f"{kev}{exs}")
         print(f"             {f.evidence[0] if f.evidence else ''}")
     return 0
 
@@ -305,7 +324,7 @@ def cmd_update(argv: list[str]) -> int:
         print(f"[!] KEV update failed: {ex}")
     st = cache.stats()
     print(f"[*] intel cache: {st['entries']} entries, {st['bytes']//1024} KiB at {st['dir']}")
-    print("[i] NVD/EPSS are queried on demand and cached per-item; searchsploit DB: run `searchsploit -u`")
+    print("[i] NVD is queried on demand and cached per-item; searchsploit DB: run `searchsploit -u`")
     return 0
 
 

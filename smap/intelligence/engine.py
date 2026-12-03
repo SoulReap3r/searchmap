@@ -12,7 +12,7 @@ from typing import Optional
 from ..core.cpe import CPE
 from ..core.models import Confidence, CveFinding, ExploitRef, Service
 from ..correlation.applicability import assess
-from . import cisa, epss, exploitdb, nvd
+from . import cisa, exploitdb, msf, nvd
 
 MAX_EXPLOIT_LOOKUPS = 25
 
@@ -43,12 +43,12 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
             continue
         findings.append(f)
 
-    # EPSS (one batched call) + KEV feed cross-check
-    emap = epss.scores([f.cve_id for f in findings], offline=offline)
+    # KEV feed cross-check. EPSS was removed 2026-12-03: it scores internet-
+    # wide attack traffic, which says little about a lab box or your own
+    # network, and it was moving the order without the reader seeing why.
+    # The module (intelligence/epss.py) is kept; to restore, fetch scores
+    # here and add the term back in CveFinding.actionability.
     for f in findings:
-        if f.cve_id in emap:
-            f.epss = emap[f.cve_id]["epss"]
-            f.epss_percentile = emap[f.cve_id]["percentile"]
         if not f.kev and cisa.is_kev(f.cve_id):
             f.kev = True
             rec = cisa.lookup(f.cve_id) or {}
@@ -62,6 +62,11 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
         with ThreadPoolExecutor(max_workers=8) as pool:
             for f, refs in zip(top, pool.map(exploitdb.by_cve, [f.cve_id for f in top])):
                 _attach_exploits(f, refs)
+    # Metasploit modules for the CVE: one dict lookup per finding, no subprocess
+    for f in findings:
+        for m in msf.by_cve(f.cve_id):
+            if not any(e.is_metasploit and e.path == m.path for e in f.exploits):
+                f.exploits.append(m)
     # always fold NVD exploit-tagged references in (free, no subprocess)
     for f in findings:
         for r in f.references:
@@ -84,6 +89,77 @@ def _attach_exploits(f: CveFinding, refs: list[ExploitRef]) -> None:
             seen.add(key)
 
 
+# nmap names what answered its probe. For some well-known pairings that is the
+# transport or an embedded component, and the product string (or its version)
+# then points CVE lookup at the wrong thing. Each row is a documented,
+# product-independent fact about a default port or banner - not a guess about
+# a particular box. (ports or None for any, regex on "product name",
+# real product, keep nmap's version?, note)
+_PAIRINGS = [
+    ({4505, 4506}, r"zeromq|zmtp", "SaltStack Salt", False,
+     "ZeroMQ on 4505/4506 is the default SaltStack master (publish / return ports); "
+     "the banner carries no Salt version"),
+    (None, r"apache jserv|\bajp1[34]\b", "Apache Tomcat", False,
+     "AJP is Tomcat's connector; nmap's 'Jserv 1.3' is the protocol version, not Tomcat's. "
+     "Get the Tomcat version from its HTTP port"),
+    (None, r"tomcat/coyote jsp engine", "Apache Tomcat", False,
+     "Coyote 1.1 is the connector version, not Tomcat's; read the Tomcat version off an error page"),
+    (None, r"\bminiserv\b", "Webmin", True,
+     "MiniServ is Webmin's built-in web server and shares its version number"),
+    (None, r"activemq openwire", "Apache ActiveMQ", True,
+     "OpenWire is ActiveMQ's wire protocol; the broker version is the one that matters"),
+    ({2181}, r"zookeeper", "Apache ZooKeeper", True, ""),
+    (None, r"werkzeug", "Werkzeug", True,
+     "Werkzeug is the Flask dev server - check /console for the debugger"),
+]
+_PAIRINGS = [(p, re.compile(rx, re.I), prod, keep, note) for p, rx, prod, keep, note in _PAIRINGS]
+
+
+def apply_pairings(svc: Service) -> None:
+    """Rename a transport / component banner to the application it belongs to."""
+    if svc.cpe_source == "operator --set":
+        return                                  # the operator's word is final
+    label = f"{svc.product} {svc.name}"
+    for ports, rx, product, keep_version, note in _PAIRINGS:
+        if (ports is None or svc.port in ports) and rx.search(label):
+            if svc.product.lower() == product.lower():
+                return
+            was = f"{svc.product} {svc.version}".strip()
+            svc.product = product
+            if not keep_version:
+                svc.version = ""
+            svc.cpe_source = "port/banner pairing"
+            svc.notes.insert(0, f"read as {product} (nmap said: {was}). {note}".strip())
+            return
+
+
+MAX_APPS = 4
+
+
+def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -> None:
+    """CVE + exploit lookup for each application found on the port. A
+    candidate NVD does not know by that exact name is kept as 'seen' only."""
+    have = {f.cve_id for f in svc.findings}
+    for app in svc.apps[:MAX_APPS]:
+        cpe = nvd.resolve_app_cpe(app["product"], offline=offline)
+        app["known"] = bool(cpe)
+        if not cpe:
+            continue
+        found, _ = discover_cves(app["product"], app["version"], offline=offline,
+                                 include_not_applicable=include_not_applicable, resolved=cpe)
+        for f in found:
+            if f.cve_id not in have:
+                f.component = app["product"]
+                svc.findings.append(f)
+                have.add(f.cve_id)
+        if exploitdb.available():
+            q = f'{app["product"]} {app["version"]}'.strip()
+            seen = {e.edb_id for e in svc.exploits}
+            app_ex = [e for e in exploitdb.by_query(q) if e.edb_id not in seen][:5]
+            app["exploits"] = app_ex
+    svc.findings.sort(key=lambda f: f.priority)
+
+
 def enrich_service(svc: Service, *, offline: bool = False,
                    include_not_applicable: bool = False) -> None:
     """Populate svc.findings (CVEs, ranked) and svc.exploits (product-level
@@ -92,8 +168,10 @@ def enrich_service(svc: Service, *, offline: bool = False,
     # No product fingerprint (nmap said just "mysql" or "ms-sql-s"): the
     # service name still names the software, and its defaults still apply.
     # Set before the early return so a bare service still shows its creds.
+    apply_pairings(svc)
     svc.default_creds = creds.defaults_for(svc.product or svc.name)
     if not svc.product:
+        _enrich_apps(svc, offline=offline, include_not_applicable=include_not_applicable)
         return
     resolved = None
     if svc.resolved_cpe:
@@ -110,7 +188,8 @@ def enrich_service(svc: Service, *, offline: bool = False,
     svc.findings = findings
     if cpe:
         svc.resolved_cpe = cpe.to_string()
-        svc.cpe_source = "alias/NVD"
+        svc.cpe_source = svc.cpe_source if svc.cpe_source in ("operator --set", "port/banner pairing") else "alias/NVD"
+    _enrich_apps(svc, offline=offline, include_not_applicable=include_not_applicable)
     # product-level exploit sweep (not every exploit carries a CVE). Pin to the
     # version only when it's a real version; for a build number, search the
     # product name so build-adjacent exploits (e.g. 14700 RCE) still surface.

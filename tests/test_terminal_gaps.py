@@ -136,3 +136,62 @@ def test_versionless_service_says_how_to_get_and_feed_back_the_version():
     svc.findings = [CveFinding("CVE-2000-1", confidence=Confidence.POSSIBLE, cvss_score=8.0, cvss_severity="HIGH")]
     out = _render([svc])
     assert "version unknown" in out and "--set 53='NLnet Labs NSD <version>'" in out
+
+
+# ---- identification sources (2026-12-03): nmap scripts, whatweb, pairings, msf
+def test_title_candidates_drop_page_furniture():
+    from smap.fingerprint.apps import title_candidates
+    assert title_candidates("Home | Mezzanine") == [("Mezzanine", "")]
+    assert title_candidates("Login - Grafana 8.3.0") == [("Grafana", "8.3.0")]
+    assert title_candidates("Site doesn't have a title (application/json).") == []
+    assert title_candidates("Welcome to our lovely company web site") == []
+
+
+def test_nmap_script_title_becomes_an_app_candidate():
+    from smap.fingerprint import apps
+    svc = Service(80, "tcp", "http", product="nginx", version="1.16.1", host_ip="10.0.0.5")
+    svc.scripts = {"http-title": "Home | Mezzanine", "http-generator": "WordPress 5.8.1"}
+    apps.from_nmap_scripts(svc)
+    got = {(a["product"], a["version"]) for a in svc.apps}
+    assert got == {("Mezzanine", ""), ("WordPress", "5.8.1")}
+
+
+def test_whatweb_json_is_parsed_and_generic_plugins_skipped():
+    from smap.fingerprint import apps
+    svc = Service(80, "tcp", "http", product="nginx", version="1.16.1")
+    apps.parse_whatweb(svc, [{"plugins": {
+        "HTTPServer": {"string": ["nginx/1.16.1"]}, "Country": {"string": ["RESERVED"]},
+        "nginx": {"version": ["1.16.1"]}, "Django": {}, "JQuery": {"version": ["3.4.1"]},
+        "MetaGenerator": {"string": ["Joomla 3.9"]}}}])
+    got = {(a["product"], a["version"]) for a in svc.apps}
+    assert got == {("Django", ""), ("JQuery", "3.4.1"), ("Joomla", "3.9")}
+
+
+def test_pairings_fix_transport_and_component_banners():
+    from smap.intelligence.engine import apply_pairings
+    salt = Service(4506, "tcp", "zmtp", product="ZeroMQ ZMTP", version="2.0")
+    ajp = Service(8009, "tcp", "ajp13", product="Apache Jserv", version="1.3")
+    webmin = Service(10000, "tcp", "http", product="MiniServ", version="1.890")
+    other = Service(5555, "tcp", "zmtp", product="ZeroMQ ZMTP", version="2.0")
+    for s in (salt, ajp, webmin, other):
+        apply_pairings(s)
+    assert (salt.product, salt.version) == ("SaltStack Salt", "")
+    assert (ajp.product, ajp.version) == ("Apache Tomcat", "")
+    assert (webmin.product, webmin.version) == ("Webmin", "1.890")
+    assert other.product == "ZeroMQ ZMTP"
+    set_ = Service(4506, "tcp", "zmtp", product="Custom Thing", version="1.0")
+    set_.cpe_source = "operator --set"
+    apply_pairings(set_)
+    assert set_.product == "Custom Thing"
+
+
+def test_msf_lookup_reads_the_metadata_index(tmp_path):
+    import json
+    from smap.intelligence import msf
+    idx = tmp_path / "m.json"
+    idx.write_text(json.dumps({
+        "exploit_x": {"type": "exploit", "fullname": "exploit/linux/misc/x", "name": "X RCE",
+                      "references": ["CVE-2020-0001", "URL-http://e"]},
+        "post_y": {"type": "post", "fullname": "post/y", "name": "Y", "references": ["CVE-2020-0001"]}}))
+    table = msf._by_cve.__wrapped__(str(idx))
+    assert table == {"CVE-2020-0001": [("exploit/linux/misc/x", "X RCE")]}

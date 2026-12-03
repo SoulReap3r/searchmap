@@ -32,7 +32,7 @@ def for_finding(f: CveFinding, svc: Service) -> Recommendation:
     rec = Recommendation(title=title)
     rec.rationale = (f"confidence {f.confidence.value}" +
                      (f", CVSS {f.cvss_score}" if f.cvss_score else "") +
-                     (f", EPSS {f.epss:.0%}" if f.epss is not None else "") +
+                     "" +
                      (", CISA KEV" if f.kev else ""))
     rec.prerequisites = _prerequisites(f)
 

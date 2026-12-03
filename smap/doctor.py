@@ -75,7 +75,6 @@ def run_doctor(argv: list[str]) -> int:
     c.print("\n[bold]intelligence sources[/]")
     checks = [
         ("NVD", "https://services.nvd.nist.gov/rest/json/cves/2.0", {"cveId": "CVE-2021-41773"}),
-        ("EPSS", "https://api.first.org/data/v1/epss", {"cve": "CVE-2021-41773"}),
         ("CISA KEV", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", None),
     ]
     import os

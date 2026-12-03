@@ -82,6 +82,41 @@ def resolve_cpe(product: str, version: str = "", *, offline: bool = False) -> Op
     return None
 
 
+def resolve_app_cpe(name: str, version: str = "", *, offline: bool = False) -> Optional[CPE]:
+    """Strict resolution for an application NAME seen in a page title or a
+    whatweb plugin. resolve_cpe() accepts any token overlap, which is right
+    for an nmap product string and wrong for a word off a web page ('Home'
+    would match something). Here the NVD product must BE the name: alias hit,
+    or a CPE whose product (or vendor) equals the normalised name."""
+    hit = alias_lookup(name) if normalize_product(name) in __import__(
+        "smap.core.cpe", fromlist=["ALIASES"]).ALIASES else None
+    if hit:
+        return CPE(hit[0], hit[1], hit[2], version or "*")
+    norm = normalize_product(name)
+    if not norm or len(norm) < 3:
+        return None
+    cached = cache.get("cperesolve", norm, CPE_TTL, offline=offline)
+    if cached is None:
+        if offline:
+            return None
+        try:
+            data = http.get_json(API_CPE, params={"keywordSearch": norm, "resultsPerPage": 20},
+                                 headers=_headers(), min_interval=_interval(), timeout=30)
+            cached = [p["cpe"]["cpeName"] for p in data.get("products", [])]
+            cache.put("cperesolve", norm, cached)
+        except http.HttpError:
+            return None
+    want = {norm.replace(" ", "_"), norm.replace(" ", "-"), norm.replace(" ", "")}
+    for cname in cached:
+        try:
+            c = CPE.parse(cname)
+        except ValueError:
+            continue
+        if c.part == "a" and (c.product in want or (c.vendor in want and c.product.startswith(c.vendor))):
+            return CPE(c.part, c.vendor, c.product, version or "*")
+    return None
+
+
 def fetch_cves(cpe: CPE, *, offline: bool = False, ttl: int = CVE_TTL,
                max_pages: int = 4) -> list[dict]:
     """Return raw NVD CVE objects whose configurations reference this

@@ -52,7 +52,12 @@ def _short_prereq(f) -> str:
 
 def _exploit_cmd(f) -> str:
     ex = next((e for e in f.exploits if e.edb_id), None)
-    return f"searchsploit -x {ex.edb_id}" if ex else "—"
+    if ex:
+        return f"searchsploit -x {ex.edb_id}"
+    m = next((e for e in f.exploits if e.is_metasploit), None)
+    if m:
+        return f"msf {m.path}"
+    return "link (cve <ID>)" if f.exploits else "—"
 
 
 def _fmt_cred(c: str) -> str:
@@ -106,7 +111,7 @@ def _search_term(product: str) -> str:
 
 def _is_bare(svc: Service) -> bool:
     """Service with nothing interesting — no findings, exploits, enum, or identity."""
-    if svc.findings or svc.exploits or svc.default_creds:
+    if svc.findings or svc.exploits or svc.default_creds or svc.apps:
         return False
     if svc.fingerprints or svc.notes or svc.resolved_cpe:
         return False
@@ -203,6 +208,13 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
             seen.append(f"cert:{fp['cn']}")
     if seen:
         c.print(f"    [dim]seen      {' · '.join(dict.fromkeys(seen))}[/]")
+    if svc.apps:
+        bits = []
+        for a in svc.apps:
+            lab = f"{a['product']} {a['version']}".strip()
+            tail = a["source"] + ("" if a.get("known", True) else ", no CVE data by that name")
+            bits.append(f"[bold bright_white]{lab}[/] [dim]({tail})[/]")
+        c.print(f"    [bold magenta]app[/]       {'  ·  '.join(bits)}")
     for n in svc.notes[:2]:
         c.print(f"    [dim]note      {n}[/]")
     if svc.default_creds:
@@ -221,6 +233,15 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
             _version_hint(c, svc)
     elif svc.product:
         c.print("    [dim]CVEs      none applicable for this exact version[/]")
+    for a in svc.apps:
+        if a.get("known") and not a["version"]:
+            c.print(f"    [yellow]⚠ {a['product']}: version unknown[/] - its CVEs above are for the product, "
+                    f"not your build.  [dim]re-check:[/] --app {svc.port}='{a['product']} <version>'")
+    app_ex = [(a["product"], e) for a in svc.apps for e in a.get("exploits", [])]
+    if app_ex:
+        c.print("\n    [bold]public exploits[/] [dim](application)[/]")
+        for prod, e in app_ex[:6]:
+            c.print(f"    [green]{e.edb_id:<7}[/] {e.title[:84]}   [dim]searchsploit -x {e.edb_id}[/]")
 
     if svc.exploits:
         c.print("\n    [bold]public exploits[/] [dim](product-level)[/]")
@@ -319,7 +340,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     t.add_column("match", no_wrap=True)
     t.add_column("impact", no_wrap=True)
     t.add_column("CVSS", justify="right", no_wrap=True)
-    t.add_column("EPSS", justify="right", no_wrap=True)
+    t.add_column("KEV", no_wrap=True)
     t.add_column("exp", justify="right", no_wrap=True)
     t.add_column("what it is", no_wrap=True, overflow="ellipsis", ratio=1)
     # RANKING CHANGE 2026-11-29 (revertable): the per-service table follows
@@ -333,9 +354,9 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
             _conf_label(f),
             _impact_label(f),
             cvss,
-            f"{f.epss:.0%}" if f.epss is not None else "—",
+            Text("KEV", style="bold red") if f.kev else Text("", style="dim"),
             Text(str(len(f.exploits)), style="green") if f.exploits else Text("0", style="dim"),
-            " ".join((f.description or "").split()),
+            (f"[{f.component}] " if f.component else "") + " ".join((f.description or "").split()),
         )
     c.print(t)
     if len(shown) > max_cves:
@@ -455,8 +476,10 @@ def _key(c: Console) -> None:
     c.print("          [dim]? = CWE and vector disagree, read the advisory.  DoS = no shell, off-limits on the exam[/]")
     c.print("  [bold]need[/]    what you must already have:  "
             "unauth · creds (user/admin) · local (need shell) · + user-interaction")
-    c.print("  [bold]exp[/]     public exploits found for that CVE (Exploit-DB).  [dim]0 = write or adapt your own[/]")
-    c.print("  [bold]EPSS[/]    chance of exploitation in the wild within 30 days.  [dim]tie-breaker only[/]")
-    c.print("  [bold]ranked[/]  confirmed/likely first, then public exploit + CVSS; weak and DoS last.")
+    c.print("  [bold]exp[/]     public exploits for that CVE: Exploit-DB, Metasploit modules, NVD exploit links.  [dim]0 = none known[/]")
+    c.print("  [bold]exploit[/] searchsploit -x <id> = on disk in Exploit-DB  ·  msf <module> = a Metasploit module exists "
+            "[dim](lookup only)[/]  ·  link = reference only")
+    c.print("  [bold]KEV[/]     on CISA's Known Exploited Vulnerabilities list: attackers really use it.  [dim]ranks it up[/]")
+    c.print("  [bold]ranked[/]  confirmed/likely first; then KEV, a public exploit, CVSS; weak and DoS last.")
     c.print("  [bold]detail[/]  [dim]searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]")
     c.print()

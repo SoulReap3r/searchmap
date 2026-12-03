@@ -151,6 +151,11 @@ def fingerprint(svc: Service) -> None:
         if ver and re.fullmatch(r"\d{4,6}", ver):
             svc.notes.append(f"Build No: {ver} — map this build to the product's known exploits")
 
-    extra = [p for p, _ in matched if p and p.lower() not in (svc.product or "").lower()]
-    for p in dict.fromkeys(extra):
-        svc.notes.append(f"also fingerprinted: {p}")
+    # applications behind the server software: our own signatures, the page
+    # title, then whatweb. Each becomes a candidate with its own CVE lookup.
+    from . import apps
+    for prod_, ver_ in matched:
+        apps.add_app(svc, prod_, ver_, "signature")
+    for n, v in apps.title_candidates(title):
+        apps.add_app(svc, n, v, "page title")
+    apps.from_whatweb(svc, base + "/")

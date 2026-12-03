@@ -77,12 +77,12 @@ def markdown_report(result: ScanResult) -> str:
                 L.append(f"`{s.resolved_cpe}`")
             apps = _applicable(s)
             if apps:
-                L.append("\n| CVE | Match | Impact | CVSS | EPSS | KEV | Exploit | Evidence |")
-                L.append("|---|---|---|---|---|---|---|---|")
+                L.append("\n| CVE | Match | Impact | CVSS | KEV | Exploit | Evidence |")
+                L.append("|---|---|---|---|---|---|---|")
                 for f in apps[:25]:
                     L.append(f"| [{f.cve_id}]({f.nvd_url}) | {f.confidence.word_for(f.weak)} | {f.impact} | "
                              f"{f.cvss_score or ''} {f.cvss_severity} | "
-                             f"{f.epss:.0%} | {'yes' if f.kev else ''} | "
+                             f"{'yes' if f.kev else ''} | "
                              f"{'yes' if f.exploits else ''} | {(f.evidence[0] if f.evidence else '')} |")
             if s.exploits:
                 L.append("\n*Exploit-DB (product-level):* " +
@@ -134,14 +134,14 @@ def html_report(result: ScanResult) -> str:
             apps = _applicable(s)
             if apps:
                 out.append("<table><tr><th>CVE</th><th>Match</th><th>Impact</th><th>CVSS</th>"
-                           "<th>EPSS</th><th>KEV</th><th>Exploit</th><th>Evidence</th></tr>")
+                           "<th>KEV</th><th>Exploit</th><th>Evidence</th></tr>")
                 for f in apps[:30]:
                     kev = "<span class=kev>KEV</span>" if f.kev else ""
                     out.append(
                         f"<tr><td><a href='{f.nvd_url}'>{f.cve_id}</a></td>"
                         f"<td class={f.confidence.value}>{f.confidence.word_for(f.weak)}</td><td>{e(f.impact)}</td>"
                         f"<td>{f.cvss_score or ''} {e(f.cvss_severity)}</td>"
-                        f"<td>{f.epss:.0%}</td><td>{kev}</td>"
+                        f"<td>{kev}</td>"
                         f"<td>{'yes' if f.exploits else ''}</td>"
                         f"<td>{e(f.evidence[0] if f.evidence else '')}</td></tr>")
                 out.append("</table>")

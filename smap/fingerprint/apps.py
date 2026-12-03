@@ -1,0 +1,156 @@
+"""Applications ON a web port, beyond the server software.
+
+nmap's product string names the server (nginx); the thing with the CVEs is
+often the application behind it (a CMS, a framework, an admin console). Two
+sources name it:
+
+  * nmap's own NSE output, already in the XML when the scan used -sC:
+    http-title, http-generator. Free - no extra request.
+  * whatweb, which recognises well over a thousand web applications. One
+    polite request per port (-a1). Active, so it runs only when active
+    fingerprinting is allowed and --no-fp is not set.
+
+Every name found here is a CANDIDATE. It becomes a finding only if NVD has a
+product of exactly that name (nvd.resolve_app_cpe); otherwise it is shown as
+"seen" and nothing is claimed.
+"""
+from __future__ import annotations
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+from ..core.models import Service
+
+# title chunks that are page furniture, not product names
+_STOP = {
+    "home", "homepage", "index", "login", "log in", "sign in", "signin", "welcome", "dashboard",
+    "admin", "administration", "page", "site", "default", "test", "error", "not found", "forbidden",
+    "main", "main page", "portal", "start", "untitled", "document", "it works", "under construction",
+    "coming soon", "web", "website", "panel", "console", "about", "contact", "blog", "news",
+    "404", "403", "500", "401", "unauthorized", "bad request", "redirect", "redirecting", "loading",
+    "new tab", "my site", "my blog", "my website", "example", "hello world", "status", "api", "docs",
+}
+_NO_TITLE = re.compile(r"doesn't have a title|did not follow redirect|requested resource", re.I)
+_VER = re.compile(r"^(.*?)[\s/v]+(\d+(?:\.\d+){1,3}[\w.-]*)$")
+
+# whatweb plugins that describe the response, not an application
+_WW_GENERIC = {
+    "ip", "country", "title", "httpserver", "html5", "script", "cookies", "uncommonheaders",
+    "x-frame-options", "x-xss-protection", "x-ua-compatible", "strict-transport-security",
+    "content-security-policy", "email", "meta-author", "redirectlocation", "httponly",
+    "passwordfield", "frame", "open-graph-protocol", "x-powered-by", "metagenerator", "poweredby",
+    "via-proxy", "allow", "www-authenticate", "access-control-allow-methods", "meta-refresh-redirect",
+    "object", "probably", "md5", "footer-hash", "header-hash", "tag-hash", "content-language",
+    "x-content-type-options", "x-permitted-cross-domain-policies", "html", "prototype", "lightbox",
+}
+WHATWEB_TIMEOUT = 40
+
+
+def _split_name_version(text: str) -> tuple[str, str]:
+    text = text.strip()
+    m = _VER.match(text)
+    return (m.group(1).strip(" -/"), m.group(2)) if m else (text, "")
+
+
+def add_app(svc: Service, product: str, version: str, source: str) -> None:
+    product = (product or "").strip()
+    if not product or len(product) < 3 or product.lower() in _STOP:
+        return
+    mine = (svc.product or "").lower()
+    if product.lower() in mine or (mine and mine in product.lower()):
+        return                                   # that is the port's own product
+    for a in svc.apps:
+        if a["product"].lower() == product.lower():
+            if version and not a["version"]:
+                a["version"], a["source"] = version, source
+            return
+    svc.apps.append({"product": product, "version": version or "", "source": source})
+
+
+def title_candidates(title: str) -> list[tuple[str, str]]:
+    """'Home | Mezzanine' -> [('Mezzanine', '')].  'Gitea: Git with a cup of
+    tea' -> [('Gitea', '')]. Chunks of more than three words are prose."""
+    if not title or _NO_TITLE.search(title):
+        return []
+    out = []
+    for chunk in re.split(r"\s*[|–—·»:]\s*|\s+-\s+", title):
+        name, ver = _split_name_version(chunk)
+        low = name.lower().strip()
+        if not low or low in _STOP or len(name.split()) > 3 or not re.search(r"[A-Za-z]{3}", name):
+            continue
+        out.append((name, ver))
+    return out[:4]
+
+
+def from_nmap_scripts(svc: Service) -> None:
+    """Free evidence already in the XML: http-title and http-generator."""
+    gen = svc.scripts.get("http-generator", "")
+    if gen:
+        name, ver = _split_name_version(gen.splitlines()[0])
+        add_app(svc, name, ver, "nmap http-generator")
+    title = svc.scripts.get("http-title", "")
+    if title:
+        first = title.splitlines()[0].strip()
+        if not any(fp.get("title") for fp in svc.fingerprints):
+            svc.fingerprints.append({"source": "nmap", "title": first})
+        for name, ver in title_candidates(first):
+            add_app(svc, name, ver, "nmap http-title")
+
+
+def available() -> bool:
+    return shutil.which("whatweb") is not None
+
+
+def parse_whatweb(svc: Service, records: list[dict]) -> None:
+    for rec in records:
+        plugins = rec.get("plugins") or {}
+        for name, data in plugins.items():
+            data = data or {}
+            low = name.lower()
+            vers = [v for v in (data.get("version") or []) if v]
+            ver = str(vers[0]) if vers else ""
+            if low in ("metagenerator", "poweredby", "x-powered-by"):
+                for sval in (data.get("string") or [])[:2]:
+                    n, v = _split_name_version(str(sval).replace("/", " "))
+                    add_app(svc, n, v, f"whatweb {name}")
+                continue
+            if low == "title":
+                for sval in (data.get("string") or [])[:1]:
+                    for n, v in title_candidates(str(sval)):
+                        add_app(svc, n, v, "whatweb title")
+                continue
+            if low in _WW_GENERIC:
+                continue
+            add_app(svc, name.replace("-", " "), ver, "whatweb")
+
+
+def from_whatweb(svc: Service, url: str) -> None:
+    """One whatweb pass at aggression 1 (a single GET plus redirects)."""
+    if not available():
+        return
+    fd, path = tempfile.mkstemp(prefix="smap_ww_", suffix=".json")
+    os.close(fd)
+    try:
+        subprocess.run(["whatweb", "-a1", "--color=never", "-q", f"--log-json={path}",
+                        "--open-timeout", "8", "--read-timeout", "12", url],
+                       timeout=WHATWEB_TIMEOUT, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        raw = open(path, encoding="utf-8", errors="replace").read().strip()
+        if not raw:
+            return
+        try:
+            records = json.loads(raw)
+        except ValueError:                         # older builds write one object per line
+            records = [json.loads(l.rstrip(",")) for l in raw.splitlines()
+                       if l.strip().startswith("{")]
+        parse_whatweb(svc, [r for r in records if isinstance(r, dict)])
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass

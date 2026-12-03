@@ -106,6 +106,8 @@ def ingest(path: str) -> list[Host]:
             cves: set[str] = set()
             for scr in p.findall("script"):
                 cves.update(CVE_RE.findall(scr.get("output", "") or ""))
+                if scr.get("id"):
+                    svc.scripts[scr.get("id")] = (scr.get("output", "") or "").strip()
             if cves:
                 svc.notes.append("nmap NSE flagged: " + ", ".join(sorted(cves)))
             host.services.append(svc)

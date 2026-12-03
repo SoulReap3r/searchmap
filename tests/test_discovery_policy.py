@@ -85,7 +85,7 @@ def test_exam_blocks_automated_scanners():
 
 def test_exam_allows_research_and_enum():
     p = Policy("exam")
-    for cap in ("nvd_lookup", "epss", "kev", "searchsploit", "active_fingerprint", "nmap_service_scan"):
+    for cap in ("nvd_lookup", "kev", "searchsploit", "active_fingerprint", "nmap_service_scan"):
         assert p.allows(cap), cap
 
 

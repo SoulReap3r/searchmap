@@ -162,6 +162,9 @@ class CveFinding:
     # it). The string is the reason, shown in evidence. Set by
     # correlation/applicability.py; read by `priority` and the terminal.
     weak: str = ""
+    # The application this finding belongs to when it is not the port's main
+    # product (a CMS found behind nginx). Empty = the port's own product.
+    component: str = ""
 
     @property
     def nvd_url(self) -> str:
@@ -184,11 +187,11 @@ class CveFinding:
     @property
     def actionability(self) -> float:
         """Evidence-based score (higher = act on it first). Uses exploit
-        *existence* + KEV + severity + EPSS — never description keywords.
+        *existence* + KEV + severity — never description keywords.
 
         Weighted for foothold-finding: a public exploit and raw impact (CVSS)
-        dominate, so a 9.8 RCE with a PoC ranks above a 5.4 XSS with high EPSS.
-        EPSS is a tie-breaker, not the driver."""
+        dominate, so a 9.8 RCE with a PoC ranks above a 5.4 XSS. (EPSS was a
+        tie-breaker here until 2026-12-03; removed, see intelligence/engine.py.)"""
         s = 0.0
         if self.confidence == Confidence.CONFIRMED:
             s += 1.5
@@ -197,7 +200,6 @@ class CveFinding:
         if self.exploits:
             s += 4.0
         s += 0.6 * (self.cvss_score or 0.0)     # impact dominates (9.8 -> +5.9)
-        s += 1.5 * (self.epss or 0.0)            # likelihood tie-breaker
         return s
 
     @property
@@ -270,6 +272,11 @@ class Service:
     default_creds: list[str] = field(default_factory=list)   # known defaults to try
     creds_tested: list[str] = field(default_factory=list)     # lab-only --creds-test hits
     notes: list[str] = field(default_factory=list)
+    # nmap NSE script output for this port, {script id: output}
+    scripts: dict = field(default_factory=dict)
+    # applications found ON this port besides the server software:
+    # [{"product", "version", "source"}] - each gets its own CVE lookup
+    apps: list[dict] = field(default_factory=list)
 
     @property
     def banner(self) -> str:
