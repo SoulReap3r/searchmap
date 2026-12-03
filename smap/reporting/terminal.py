@@ -13,6 +13,9 @@ from ..core.models import Confidence, ScanResult, Service
 from ..policies.exam import Policy
 from ..protocols import registry
 
+# Table header underline is dotted; the solid rule is kept for separating ports.
+_DOT_HEAD = box.Box("    \n    \n ·· \n    \n    \n ·· \n    \n    \n")
+
 _CONF_STYLE = {"CONFIRMED": "bold red", "PROBABLE": "dark_orange3", "POSSIBLE": "yellow",
                "UNKNOWN": "dim", "NOT_APPLICABLE": "dim"}
 _SEV_STYLE = {"CRITICAL": "bold red", "HIGH": "red", "MEDIUM": "yellow", "LOW": "green"}
@@ -113,6 +116,12 @@ def _is_bare(svc: Service) -> bool:
 def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
            max_cves: int = 8, no_color: bool = False, verbose: bool = False) -> None:
     c = Console(no_color=no_color, highlight=False)
+    # Some terminals and multiplexer panes report a few more columns than
+    # they draw, and every full-width row then wraps by two or three
+    # characters. Leave a small margin on a real terminal; piped output and
+    # an explicit width are left alone.
+    if c.is_terminal and c.width > 60:
+        c = Console(no_color=no_color, highlight=False, width=c.width - 4)
     c.print()
     c.print(Text(" searchmap ", style="bold white on blue") +
             Text(f" v{result.tool_version}", style="bold") +
@@ -170,7 +179,7 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     seen_enum = seen_enum if seen_enum is not None else set()
     idc = svc.confidence
     c.print()
-    c.rule(style="dim", characters="·")
+    c.rule(style="blue")
     head = Text("▶ ", style="bold blue")
     head.append(f"{svc.port}/{svc.proto}", style="bold cyan")
     head.append("   ")
@@ -215,7 +224,7 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
 
     if svc.exploits:
         c.print("\n    [bold]public exploits[/] [dim](product-level)[/]")
-        xt = Table(box=box.SIMPLE_HEAD, padding=(0, 1), show_edge=False,
+        xt = Table(box=_DOT_HEAD, padding=(0, 1), show_edge=False,
                    pad_edge=False, expand=True)
         xt.add_column("EDB", style="green", no_wrap=True)
         xt.add_column("title", no_wrap=True, overflow="ellipsis", ratio=1)
@@ -241,7 +250,7 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
             seen_enum.add(key)
             tag = "  [yellow](needs a credential - find one elsewhere first)[/]" if cred_only else ""
             c.print(f"\n    [bold]enumeration[/] [dim]· {key}[/]{tag}")
-            et = Table(box=box.SIMPLE_HEAD, padding=(0, 1), show_edge=False,
+            et = Table(box=_DOT_HEAD, padding=(0, 1), show_edge=False,
                        pad_edge=False, expand=True)
             et.add_column("step", style="bright_white", no_wrap=True)
             et.add_column("command", style="cyan", no_wrap=True,
@@ -305,7 +314,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
 
     # full-width table; "what it is" fills the remaining space (KEV dropped to
     # give the description room)
-    t = Table(box=box.SIMPLE_HEAD, padding=(0, 1), expand=True, show_edge=False, pad_edge=False)
+    t = Table(box=_DOT_HEAD, padding=(0, 1), expand=True, show_edge=False, pad_edge=False)
     t.add_column("CVE", style="cyan", no_wrap=True)
     t.add_column("match", no_wrap=True)
     t.add_column("impact", no_wrap=True)
@@ -395,7 +404,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         c.print(f"\n  [bold cyan]{h.ip}[/]  [dim]top: {top.cve_id} "
                 f"CVSS {top.cvss_score} ({top.confidence.word})[/]")
         # full-width action table: what to run + what you need (incl. default creds)
-        t = Table(box=box.SIMPLE_HEAD, padding=(0, 1), expand=True, show_edge=False, pad_edge=False)
+        t = Table(box=_DOT_HEAD, padding=(0, 1), expand=True, show_edge=False, pad_edge=False)
         t.add_column("#", justify="right", style="dim", no_wrap=True)
         t.add_column("port", style="cyan", no_wrap=True)
         t.add_column("CVE", style="bold", no_wrap=True)

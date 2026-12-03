@@ -71,7 +71,8 @@ def cmd_scan(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="searchmap", description="scan + map a target")
     p.add_argument("target", nargs="?", help="IP / host / CIDR, or a file of them")
     p.add_argument("--xml", metavar="FILE", help="ingest an existing nmap -oX file")
-    p.add_argument("--full", action="store_true", help="scan all 65535 ports")
+    p.add_argument("--full", action="store_true", help="scan all 65535 ports (this is the default now)")
+    p.add_argument("--top", type=int, metavar="N", help="quick scan: only nmap's top N ports (can miss services)")
     p.add_argument("-p", "--ports", metavar="PORTS", help="scan only these ports (e.g. 8443 or 80,443)")
     p.add_argument("--cve", action="store_true", help="add nmap vuln/vulners NSE")
     p.add_argument("--deep-enum", action="store_true", help="include credentialed enum steps")
@@ -132,10 +133,10 @@ def cmd_scan(argv: list[str]) -> int:
         import tempfile
         fd, xml = tempfile.mkstemp(prefix="searchmap_", suffix=".xml")
         os.close(fd)   # unique per run: concurrent scans never clobber each other
-        scope = f"port {ports}" if ports else ("all ports" if a.full else f"top {nmap.TOP_PORTS}")
+        scope = f"port {ports}" if ports else (f"top {a.top} ports - can miss services" if a.top else "all 65535 ports, -p-")
         print(f"[*] nmap -sV{' + NSE vuln' if use_cve else ''} ({scope}) on {len(targets)} target(s)"
               f"{'' if a.verbose else ' — output hidden, -v to show'}", file=sys.stderr)
-        nmap.run(targets, xml, full=a.full, cve=use_cve, ports=ports, quiet=not a.verbose)
+        nmap.run(targets, xml, full=not a.top, top=a.top, cve=use_cve, ports=ports, quiet=not a.verbose)
         result.hosts = nmap.ingest(xml)
         print(f"[i] nmap XML: {xml}", file=sys.stderr)
         sources.append("nmap")

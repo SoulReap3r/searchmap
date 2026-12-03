@@ -24,14 +24,17 @@ def available() -> bool:
 
 def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
         cve: bool = False, timeout: int = 1800, extra: list[str] | None = None,
-        ports: str | None = None, quiet: bool = False) -> str:
+        ports: str | None = None, quiet: bool = False,
+        top: int | None = None) -> str:
     cmd = ["nmap", "--open", "-sV", "-T4", "-oX", xml_out]
     if ports:
         cmd += ["-p", ports]
-    elif full:
-        cmd += ["-p-"]
+    elif top:
+        cmd += ["--top-ports", str(top)]
     else:
-        cmd += ["--top-ports", str(TOP_PORTS)]
+        # Default is every port. Top 1000 and then top 4000 both missed
+        # 4505/4506 on a real box; a missed port is a missed finding.
+        cmd += ["-p-"]
     if cve:
         scripts = "vuln,vulners"
         cmd += ["--script", scripts]
