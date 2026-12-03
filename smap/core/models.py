@@ -1,6 +1,7 @@
 """Shared data model. Everything downstream (intelligence, correlation,
 recommendations, reporting) speaks these dataclasses."""
 from __future__ import annotations
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -17,6 +18,82 @@ class Confidence(str, Enum):
     def rank(self) -> int:
         return {"CONFIRMED": 0, "PROBABLE": 1, "POSSIBLE": 2,
                 "UNKNOWN": 3, "NOT_APPLICABLE": 4}[self.value]
+
+
+# CWE -> impact word. NVD tags most CVEs with one or two CWEs; these are the
+# ones that say what an attacker gets. Order matters where a CVE has several:
+# the first hit in this list wins, so code execution outranks the file-read
+# that led to it.
+_CWE_IMPACT = [
+    ({"CWE-78", "CWE-77", "CWE-94", "CWE-95", "CWE-502", "CWE-917", "CWE-1336", "CWE-98"}, "RCE"),
+    ({"CWE-434"}, "upload"),
+    ({"CWE-89", "CWE-564", "CWE-943"}, "SQLi"),
+    ({"CWE-287", "CWE-288", "CWE-290", "CWE-294", "CWE-302", "CWE-305", "CWE-306", "CWE-307",
+      "CWE-308", "CWE-384", "CWE-521", "CWE-798", "CWE-1390", "CWE-1391"}, "auth bypass"),
+    ({"CWE-22", "CWE-23", "CWE-36", "CWE-73", "CWE-610", "CWE-611", "CWE-918"}, "file read"),
+    ({"CWE-269", "CWE-250", "CWE-266", "CWE-267", "CWE-268", "CWE-270", "CWE-271", "CWE-272",
+      "CWE-273", "CWE-274", "CWE-276", "CWE-281", "CWE-59", "CWE-61", "CWE-732"}, "privesc"),
+    ({"CWE-79", "CWE-80", "CWE-116"}, "XSS"),
+    ({"CWE-352"}, "CSRF"),
+    ({"CWE-200", "CWE-201", "CWE-203", "CWE-209", "CWE-212", "CWE-215", "CWE-312", "CWE-319",
+      "CWE-326", "CWE-327", "CWE-330", "CWE-338", "CWE-359", "CWE-532", "CWE-538", "CWE-548"}, "info leak"),
+    ({"CWE-400", "CWE-404", "CWE-405", "CWE-406", "CWE-407", "CWE-409", "CWE-410", "CWE-674",
+      "CWE-770", "CWE-771", "CWE-772", "CWE-773", "CWE-774", "CWE-775", "CWE-776", "CWE-834",
+      "CWE-835", "CWE-1050", "CWE-1333"}, "DoS"),
+    # memory-safety classes: usually RCE on paper, often a crash in practice -
+    # the CVSS vector below decides between the two
+    ({"CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-125", "CWE-416", "CWE-415", "CWE-787",
+      "CWE-190", "CWE-191", "CWE-476", "CWE-824", "CWE-908"}, "memory"),
+]
+_DESC_IMPACT = [
+    (r"remote code execution|execute arbitrary (?:code|commands?)|command injection|arbitrary command", "RCE"),
+    (r"authentication bypass|bypass authentication|without authentication", "auth bypass"),
+    (r"sql injection", "SQLi"),
+    (r"(?:directory|path) traversal|arbitrary file (?:read|disclosure)|local file inclusion", "file read"),
+    (r"arbitrary file upload|unrestricted (?:file )?upload", "upload"),
+    (r"escalat\w+ privileges?|privilege escalation|gain (?:root|SYSTEM|administrator)", "privesc"),
+    (r"cross[- ]site scripting|\bXSS\b", "XSS"),
+    (r"denial of service|\bDoS\b|crash|infinite loop|resource (?:consumption|exhaustion)", "DoS"),
+    (r"information disclosure|sensitive information|leak", "info leak"),
+]
+
+
+def classify_impact(cwes, vector: str, description: str) -> str:
+    """One word for what the attacker gets. CWE first, CVSS vector second,
+    description phrases last. Returns '—' when nothing says."""
+    v = vector or ""
+    def vec(k):
+        m = re.search(rf"/{k}:([A-Z])", v)
+        return m.group(1) if m else ""
+    c, i, a = vec("C"), vec("I"), vec("A")
+    scope_dos = c in ("N", "L") and i in ("N", "L") and a == "H"   # only availability suffers
+
+    word = ""
+    for cws, w in _CWE_IMPACT:
+        if any(x in cws for x in (cwes or [])):
+            word = w
+            break
+    if word == "memory":
+        word = "DoS" if scope_dos else ("RCE" if (c == "H" and i == "H") else "crash/RCE?")
+    if word:
+        # a CWE that says RCE but a vector that says availability-only is a
+        # crash: trust the vector, it is the scored outcome
+        if scope_dos and word in ("RCE", "crash/RCE?"):
+            return "DoS"
+        return word
+    if scope_dos:
+        return "DoS"
+    d = (description or "").lower()
+    for pat, w in _DESC_IMPACT:
+        if w == "DoS" and (c == "H" or i == "H"):
+            continue        # "crash or potential other impact" scored C:H/I:H is not a DoS
+        if re.search(pat, d, re.I):
+            return w
+    if c == "H" and i == "H":
+        return "RCE?"
+    if c == "H":
+        return "info leak"
+    return "—"
 
 
 @dataclass
@@ -77,6 +154,20 @@ class CveFinding:
         return f"https://nvd.nist.gov/vuln/detail/{self.cve_id}"
 
     @property
+    def impact(self) -> str:
+        """What you get if the bug fires, as one short word for the table.
+        Read from the CWE first (NVD's own classification), then the CVSS
+        vector (A:H alone = DoS; C:H+I:H = full compromise), then a few
+        unambiguous description phrases as the last fallback. Used for the
+        `impact` column and to sink DoS in the ranking - never for the
+        actionability score itself."""
+        return classify_impact(self.cwe, self.cvss_vector, self.description)
+
+    @property
+    def is_dos(self) -> bool:
+        return self.impact == "DoS"
+
+    @property
     def actionability(self) -> float:
         """Evidence-based score (higher = act on it first). Uses exploit
         *existence* + KEV + severity + EPSS — never description keywords.
@@ -111,6 +202,13 @@ class CveFinding:
         else:
             tier = {"CONFIRMED": 0, "PROBABLE": 0,
                     "UNKNOWN": 3, "NOT_APPLICABLE": 4}[self.confidence.value]
+        # RANKING CHANGE 2026-12-03 (revertable): a pure denial-of-service
+        # sinks to the UNKNOWN tier whatever its match. nginx 1.16.1 put the
+        # HTTP/2 Rapid Reset DoS (CVSS 7.5, EPSS 100%, 3 exploits) at #1 on
+        # the attack surface; it cannot give a shell and DoS is off-limits on
+        # the exam. To revert: delete the two lines below.
+        if self.is_dos:
+            tier = max(tier, 3)
         return (tier, -self.actionability)
 
 

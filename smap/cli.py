@@ -194,6 +194,9 @@ def cmd_cve(argv: list[str]) -> int:
     print(f"CISA KEV: {'YES — actively exploited' + (' ('+kdate+')' if kdate else '') if kev else 'no'}")
     if nvd.cwes(cve):
         print(f"CWE: {', '.join(nvd.cwes(cve))}")
+    from .core.models import classify_impact
+    print(f"Impact: {classify_impact(nvd.cwes(cve), met['vector'], nvd.description(cve))}"
+          f"  (what you get if it fires - from CWE + CVSS vector)")
     print("\nAffected (configurations):")
     seen = set()
     for m, op, node in nvd.iter_cpe_matches(cve):

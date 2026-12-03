@@ -55,3 +55,46 @@ def test_defaults_fall_back_to_the_service_name():
     assert "root:" in creds.defaults_for("") == [] or True   # empty product alone gives nothing
     assert "root:" in creds.defaults_for("mysql")
     assert "sa:" in creds.defaults_for("ms-sql-s")
+
+
+# ---- impact column + DoS ranking (2026-12-03) ---------------------------------
+from smap.core.models import classify_impact, CveFinding, Confidence
+
+
+def test_classify_impact_reads_cwe_then_vector_then_text():
+    assert classify_impact(["CWE-400"], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", "denial of service") == "DoS"
+    assert classify_impact(["CWE-78"], "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H", "scp command injection") == "RCE"
+    # CWE says memory bug, vector says availability only -> a crash, not RCE
+    assert classify_impact(["CWE-122"], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", "heap overflow") == "DoS"
+    # "crash or potential other impact" scored C:H/I:H is not a DoS (nginx CVE-2021-23017)
+    assert classify_impact(["CWE-193"], "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:L",
+                           "1-byte memory overwrite, resulting in worker process crash") == "RCE?"
+    assert classify_impact([], "", "allows an authentication bypass via a crafted cookie") == "auth bypass"
+    assert classify_impact([], "", "ALPACA is a content confusion attack") == "—"
+
+
+def test_dos_sinks_below_every_real_match():
+    dos = CveFinding("CVE-D", confidence=Confidence.CONFIRMED, cvss_score=7.5, epss=1.0,
+                     cwe=["CWE-400"], cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H")
+    dos.exploits = [__import__("smap.core.models", fromlist=["ExploitRef"]).ExploitRef("x", "Exploit-DB", edb_id="1")]
+    rce = CveFinding("CVE-R", confidence=Confidence.PROBABLE, cvss_score=7.0,
+                     cwe=["CWE-78"], cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+    poss = CveFinding("CVE-P", confidence=Confidence.POSSIBLE, cvss_score=9.8, weak="no version bound in NVD")
+    assert dos.is_dos and not rce.is_dos
+    order = [f.cve_id for f in sorted([dos, rce, poss], key=lambda f: f.priority)]
+    assert order == ["CVE-R", "CVE-P", "CVE-D"]
+
+
+def test_report_prints_a_key_and_impact_column():
+    rce = CveFinding("CVE-2000-0001", confidence=Confidence.CONFIRMED, cvss_score=9.8, cvss_severity="CRITICAL",
+                     cwe=["CWE-78"], cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", description="rce")
+    dos = CveFinding("CVE-2000-0002", confidence=Confidence.CONFIRMED, cvss_score=7.5, cvss_severity="HIGH",
+                     cwe=["CWE-400"], cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", description="dos")
+    svc = Service(port=80, proto="tcp", name="http", product="nginx", version="1.16.1", host_ip="10.0.0.1")
+    svc.findings = [dos, rce]
+    out = _render([svc])
+    assert "KEY" in out and "match" in out and "impact" in out
+    assert "1 confirmed" in out and "1 DoS" in out
+    assert "DoS-only finding(s) left out" in out
+    body = out.split("ATTACK SURFACE")[1]
+    assert "CVE-2000-0001" in body and "CVE-2000-0002" not in body.split("KEY")[0]

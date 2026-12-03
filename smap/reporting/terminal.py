@@ -65,6 +65,16 @@ def _conf_label(f) -> Text:
     return Text(lab, style=_CONF_STYLE[f.confidence.value])
 
 
+_IMPACT_STYLE = {"RCE": "bold red", "upload": "bold red", "SQLi": "red", "auth bypass": "red",
+                 "privesc": "red", "file read": "dark_orange3", "RCE?": "dark_orange3",
+                 "crash/RCE?": "dark_orange3", "info leak": "yellow", "XSS": "yellow",
+                 "CSRF": "yellow", "DoS": "dim", "—": "dim"}
+
+
+def _impact_label(f) -> Text:
+    return Text(f.impact, style=_IMPACT_STYLE.get(f.impact, "white"))
+
+
 def _need_col(f, svc) -> str:
     """Prereq + the default creds to try when the finding needs them."""
     base = _short_prereq(f)
@@ -215,11 +225,16 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
 
 def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
                max_cves: int, verbose: bool) -> None:
-    likely = sum(1 for f in applicable if f.confidence in (Confidence.CONFIRMED, Confidence.PROBABLE))
-    poss = len(applicable) - likely
+    n = lambda conf: sum(1 for f in applicable if f.confidence == conf and not f.is_dos)
+    dos = sum(1 for f in applicable if f.is_dos)
     hidden = len(applicable) - len(shown)
+    parts = [f"[bold red]{n(Confidence.CONFIRMED)} confirmed[/]",
+             f"[dark_orange3]{n(Confidence.PROBABLE)} probable[/]",
+             f"[yellow]{n(Confidence.POSSIBLE) + n(Confidence.UNKNOWN)} possible[/]"]
+    if dos:
+        parts.append(f"[dim]{dos} DoS (no use on the exam)[/]")
     tail = f"  [dim]· {hidden} medium/low hidden (-v)[/]" if hidden and not verbose else ""
-    c.print(f"\n    [bold]CVEs[/]  [green]{likely} likely[/] · [yellow]{poss} possible[/]{tail}")
+    c.print(f"\n    [bold]CVEs[/]  {' · '.join(parts)}{tail}  [dim]· key below[/]")
 
     if not shown:
         c.print("    [dim]no high/critical-severity findings — use -v for medium/low[/]")
@@ -234,7 +249,8 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     # give the description room)
     t = Table(box=box.SIMPLE_HEAD, padding=(0, 1), expand=True, show_edge=False, pad_edge=False)
     t.add_column("CVE", style="cyan", no_wrap=True)
-    t.add_column("conf", no_wrap=True)
+    t.add_column("match", no_wrap=True)
+    t.add_column("impact", no_wrap=True)
     t.add_column("CVSS", justify="right", no_wrap=True)
     t.add_column("EPSS", justify="right", no_wrap=True)
     t.add_column("exp", justify="right", no_wrap=True)
@@ -248,6 +264,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
         t.add_row(
             f.cve_id,
             _conf_label(f),
+            _impact_label(f),
             cvss,
             f"{f.epss:.0%}" if f.epss is not None else "—",
             Text(str(len(f.exploits)), style="green") if f.exploits else Text("0", style="dim"),
@@ -258,9 +275,12 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
         c.print(f"    [dim]  … +{len(shown)-max_cves} more shown — see --format html / json for the full list[/]")
 
     # surface the single best exploit inline (the foothold)
-    best = next((f for f in shown for e in f.exploits if e.edb_id), None)
-    if best:
-        e = next(e for e in best.exploits if e.edb_id)
+    # the inline "top exploit" is the foothold hint: never a DoS, by finding or by title
+    _dos_t = re.compile(r"denial of service|\(dos\)|\bdos\b|crash", re.I)
+    pick = next(((f, e) for f in shown if not f.is_dos for e in f.exploits
+                 if e.edb_id and not _dos_t.search(e.title or "")), None)
+    if pick:
+        best, e = pick
         c.print(f"    [green]→ top exploit[/] EDB-{e.edb_id}  {e.title[:52]}  [dim]searchsploit -x {e.edb_id}[/]")
 
 
@@ -274,6 +294,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
     # one ranked block per host; hosts ordered by their best finding.
     # default view: only HIGH-id services and high/critical findings (cut exam noise)
     host_blocks = []
+    dos_hidden = 0
     for h in result.hosts:
         finds, port_of, svc_of = [], {}, {}
         for s in h.services:
@@ -283,6 +304,12 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                 if f.confidence == Confidence.NOT_APPLICABLE:
                     continue
                 if not verbose and not _hi_sev(f):
+                    continue
+                # RANKING CHANGE 2026-12-03 (revertable): a DoS cannot give a
+                # shell and is off-limits on the exam, so it leaves the default
+                # attack surface (-v shows it, at the bottom). Revert: drop this if.
+                if not verbose and f.is_dos:
+                    dos_hidden += 1
                     continue
                 finds.append(f)
                 port_of[id(f)] = s.port
@@ -314,7 +341,8 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         t.add_column("#", justify="right", style="dim", no_wrap=True)
         t.add_column("port", style="cyan", no_wrap=True)
         t.add_column("CVE", style="bold", no_wrap=True)
-        t.add_column("conf", no_wrap=True)
+        t.add_column("match", no_wrap=True)
+        t.add_column("impact", no_wrap=True)
         t.add_column("CVSS", justify="right", no_wrap=True)
         t.add_column("exploit", style="green", no_wrap=True)
         t.add_column("need", overflow="ellipsis", no_wrap=True, ratio=1)
@@ -322,6 +350,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
             t.add_row(
                 str(i), str(port_of.get(id(f), "")), f.cve_id,
                 _conf_label(f),
+                _impact_label(f),
                 Text(f"{f.cvss_score:.1f}" if f.cvss_score is not None else "—",
                      style=_SEV_STYLE.get(f.cvss_severity, "white")),
                 _exploit_cmd(f),
@@ -330,8 +359,38 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         c.print(t)
         if len(finds) > per_host:
             c.print(f"    [dim]… +{len(finds)-per_host} more on this host (-v / --format html)[/]")
-    if any(getattr(f, "weak", "") for _, _, finds, _, _ in host_blocks for f in finds):
-        c.print("\n  [dim]* possible* = weak match (no version bound, or the range's major is already below "
-                "this build) - ranked below the rest; searchmap cve <ID> shows why[/]")
-    c.print("\n  [dim]ranked: confirmed first, then severity + a public exploit  ·  "
-            "detail: searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]\n")
+    if dos_hidden:
+        c.print(f"\n  [dim]{dos_hidden} DoS-only finding(s) left out - no shell in them and off-limits on the exam (-v lists them last)[/]")
+    _key(c)
+
+
+def _key(c: Console) -> None:
+    """The legend. Printed once, at the end, so every label in the report has
+    a definition on the same screen. 'match' is the word that needs it most:
+    it is about the VERSION fitting NVD's affected range, and says nothing
+    about whether the bug is reachable or exploitable on this box. Plain
+    lines, not a Table - Rich drops columns when the terminal is narrow."""
+    C = _CONF_STYLE
+    c.print()
+    c.rule("[bold bright_white]KEY[/]", style="dim")
+    c.print("  [bold]match[/]   how well the detected version fits NVD's affected range.  "
+            "[bold yellow]Not proof it is exploitable[/] - testing shows that.")
+    c.print(f"          [{C['CONFIRMED']}]confirmed[/]  exact version pin, or inside a range with both ends        "
+            "[dim]-> test these first[/]")
+    c.print(f"          [{C['PROBABLE']}]probable[/]   inside a range with one end only, e.g. '< 1.23.2'          "
+            "[dim]-> likely; check the advisory[/]")
+    c.print(f"          [{C['POSSIBLE']}]possible[/]   product matches; version unknown or not comparable         "
+            "[dim]-> a lead; get the exact version[/]")
+    c.print(f"          [{C['POSSIBLE']}]possible*[/]  NVD gives no version bound at all (weak)                   "
+            "[dim]-> ranked last[/]")
+    c.print("  [bold]impact[/]  what you get if it fires:  "
+            "[bold red]RCE[/] · [bold red]upload[/] · [red]SQLi[/] · [red]auth bypass[/] · [red]privesc[/] · "
+            "[dark_orange3]file read[/] · [yellow]info leak[/] · [yellow]XSS[/] · [dim]DoS[/]")
+    c.print("          [dim]? = CWE and vector disagree, read the advisory.  DoS = no shell, off-limits on the exam[/]")
+    c.print("  [bold]need[/]    what you must already have:  "
+            "unauth · creds (user/admin) · local (need shell) · + user-interaction")
+    c.print("  [bold]exp[/]     public exploits found for that CVE (Exploit-DB).  [dim]0 = write or adapt your own[/]")
+    c.print("  [bold]EPSS[/]    chance of exploitation in the wild within 30 days.  [dim]tie-breaker only[/]")
+    c.print("  [bold]ranked[/]  confirmed/probable first, then public exploit + CVSS; possible* and DoS last.")
+    c.print("  [bold]detail[/]  [dim]searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]")
+    c.print()
