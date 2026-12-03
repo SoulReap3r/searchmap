@@ -279,8 +279,8 @@ def cmd_cve(argv: list[str]) -> int:
     exploit_refs = [r for r in nvd.references(cve) if any("exploit" in t.lower() for t in r["tags"])]
     if exploit_refs:
         print("PoC / exploit references (NVD):")
-        for r in exploit_refs[:8]:
-            print(f"  {r['url']}")
+        for url in list(dict.fromkeys(r["url"] for r in exploit_refs))[:8]:
+            print(f"  {url}")
     print(f"\nNVD: https://nvd.nist.gov/vuln/detail/{a.cve_id.upper()}")
     return 0
 

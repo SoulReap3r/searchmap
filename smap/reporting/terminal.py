@@ -84,7 +84,8 @@ def _exploit_cmd(f) -> str:
     m = next((e for e in f.exploits if e.is_metasploit), None)
     if m:
         return f"msf {m.path}"
-    return "link (cve <ID>)" if f.exploits else "—"
+    # a reference link only: print the real command that lists the links
+    return f"links: searchmap cve {f.cve_id}" if f.exploits else "—"
 
 
 def _fmt_cred(c: str) -> str:
@@ -524,9 +525,9 @@ def _key(c: Console) -> None:
     c.print("          [dim]? = CWE and vector disagree, read the advisory.  DoS = no shell, off-limits on the exam[/]")
     c.print("  [bold]need[/]    what you must already have:  "
             "unauth · creds (user/admin) · local (need shell) · + user-interaction")
-    c.print("  [bold]exp[/]     how many public exploits, and the best kind: edb = on disk in Exploit-DB · msf = Metasploit module · link = reference only")
+    c.print("  [bold]exp[/]     how many public exploits, and the best kind: edb = on disk in Exploit-DB · msf = Metasploit module · links = web references only, listed by that command")
     c.print("  [bold]exploit[/] searchsploit -x <id> = on disk in Exploit-DB  ·  msf <module> = a Metasploit module exists "
-            "[dim](lookup only)[/]  ·  link = reference only")
+            "[dim](lookup only)[/]  ·  links = web references only, listed by that command")
     c.print("  [bold]KEV[/]     on CISA's Known Exploited Vulnerabilities list: attackers really use it.  [dim]ranks it up[/]")
     c.print("  [bold]ranked[/]  confirmed/likely first, plus unverified ones that are KEV with an exploit; then KEV, exploit, CVSS; weak and DoS last.")
     c.print("  [bold]detail[/]  [dim]searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]")
