@@ -86,6 +86,21 @@ def _need_col(f, svc) -> str:
 _NOISE_PORTS = {5040, 7680}
 
 
+_GENERIC_WORDS = {"microsoft", "apache", "oracle", "ibm", "the", "gnu", "open", "linux"}
+
+
+def _search_term(product: str) -> str:
+    """A searchsploit term broad enough to hit: the first distinctive word of
+    the product ('ZeroMQ ZMTP' -> zeromq), or the first two when the first is
+    a vendor ('Microsoft Exchange smtpd' -> 'microsoft exchange')."""
+    words = re.sub(r"[^A-Za-z0-9.+-]+", " ", product or "").split()
+    if not words:
+        return "<product>"
+    if words[0].lower() in _GENERIC_WORDS and len(words) > 1:
+        return f"'{words[0].lower()} {words[1].lower()}'"
+    return words[0].lower()
+
+
 def _is_bare(svc: Service) -> bool:
     """Service with nothing interesting — no findings, exploits, enum, or identity."""
     if svc.findings or svc.exploits or svc.default_creds:
@@ -118,14 +133,27 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
         rich_svcs = [s for s in sorted_svcs if not _is_bare(s)]
         for svc in rich_svcs:
             _render_service(c, svc, policy, max_cves, verbose, seen_enum)
-        if bare:
-            ports = " · ".join(f"[cyan]{s.port}[/]/{s.name or '?'}" for s in bare)
+        # A port nmap NAMED (product string) but searchmap could not map to a
+        # CPE is not "unidentified": nmap told us what it is, we just have no
+        # CVE data for it. Show what nmap said and how to search it, and keep
+        # the banner-grab advice for ports nmap really could not name.
+        named = [s for s in bare if s.product]
+        unnamed = [s for s in bare if not s.product]
+        if named:
+            c.print("\n    [bold]named, no CVE match[/] [dim]· nmap identified these; searchmap has no CVE data "
+                    "for the product - search it by hand[/]")
+            for s in named:
+                what = f"{s.product} {s.version}".strip()
+                c.print(f"    [cyan]{s.port:<6}[/] [bright_white]{what}[/] [dim]({s.name or '?'})[/]   ·   "
+                        f"searchsploit {_search_term(s.product)}")
+        if unnamed:
+            ports = " · ".join(f"[cyan]{s.port}[/]/{s.name or '?'}" for s in unnamed)
             c.print(f"\n    [dim]also open  {ports}[/]")
             # An unnamed port is not nothing: it is the one nmap could not
             # identify, and on a lab box that is often the way in. Say how to
             # look at it. Ephemeral RPC ports and Windows background noise
             # (5040 CDP, 7680 Delivery Optimisation) are skipped.
-            odd = [s for s in bare if s.port < 49152 and s.port not in _NOISE_PORTS]
+            odd = [s for s in unnamed if s.port < 49152 and s.port not in _NOISE_PORTS]
             if odd:
                 c.print("    [bold]unidentified[/] [dim]· banner-grab each, then searchsploit the product[/]")
                 for s in odd[:6]:

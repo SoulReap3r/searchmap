@@ -104,3 +104,18 @@ def test_weak_has_its_own_word():
     assert Confidence.POSSIBLE.word_for("no version bound in NVD") == "weak"
     assert Confidence.POSSIBLE.word_for("") == "unverified"
     assert Confidence.PROBABLE.word_for("x") == "likely"
+
+
+def test_named_port_without_cve_data_is_not_called_unidentified():
+    out = _render([Service(4505, "tcp", "zmtp", product="ZeroMQ ZMTP", version="2.0", host_ip="10.10.10.5"),
+                   Service(44444, "tcp", "", host_ip="10.10.10.5")])
+    named = out.split("named, no CVE match")[1].split("also open")[0]
+    assert "ZeroMQ ZMTP 2.0" in named and "searchsploit zeromq" in named
+    unid = out.split("unidentified")[1]
+    assert "44444" in unid and "4505" not in unid
+
+
+def test_search_term_skips_a_bare_vendor_word():
+    from smap.reporting.terminal import _search_term
+    assert _search_term("ZeroMQ ZMTP") == "zeromq"
+    assert _search_term("Microsoft Exchange smtpd") == "'microsoft exchange'"
