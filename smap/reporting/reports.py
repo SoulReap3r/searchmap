@@ -120,45 +120,6 @@ th{background:#161b22}
 
 
 def html_report(result: ScanResult) -> str:
-    e = html.escape
-    out = [_HTML_HEAD, f"<h1>searchmap report</h1>",
-           f"<p class=meta>Profile <b>{e(result.profile)}</b> · "
-           f"{e(result.started)} → {e(result.finished)} · "
-           f"sources: {e(', '.join(result.sources_used) or '—')}</p>"]
-    for h in result.hosts:
-        out.append(f"<h2>{e(h.ip)} <span class=meta>{e(h.hostname)} {e(h.os)}</span></h2>")
-        for s in h.services:
-            out.append(f"<h3>{s.port}/{e(s.proto)} — {e(s.product or s.name)} {e(s.version)}</h3>")
-            if s.resolved_cpe:
-                out.append(f"<p class=cpe>{e(s.resolved_cpe)}</p>")
-            apps = _applicable(s)
-            if apps:
-                out.append("<table><tr><th>CVE</th><th>Match</th><th>Impact</th><th>CVSS</th>"
-                           "<th>KEV</th><th>Exploit</th><th>Evidence</th></tr>")
-                for f in apps[:30]:
-                    kev = "<span class=kev>KEV</span>" if f.kev else ""
-                    out.append(
-                        f"<tr><td><a href='{f.nvd_url}'>{f.cve_id}</a></td>"
-                        f"<td class={f.confidence.value}>{f.confidence.word_for(f.weak)}</td><td>{e(f.impact)}</td>"
-                        f"<td>{f.cvss_score or ''} {e(f.cvss_severity)}</td>"
-                        f"<td>{kev}</td>"
-                        f"<td>{'yes' if f.exploits else ''}</td>"
-                        f"<td>{e(f.evidence[0] if f.evidence else '')}</td></tr>")
-                out.append("</table>")
-            if s.exploits:
-                eids = ", ".join(f"<a href='https://www.exploit-db.com/exploits/{e.edb_id}'>"
-                                 f"EDB-{e.edb_id}</a>" for e in s.exploits[:8] if e.edb_id)
-                out.append(f"<p class=meta>Exploit-DB (product-level): {eids}</p>")
-            if s.enum_steps:
-                out.append("<b>Enumeration</b><ul class=enum>")
-                for st in s.enum_steps[:6]:
-                    why = f" <span class=meta>— {e(st.why)}</span>" if st.why else ""
-                    out.append(f"<li>{e(st.what)}: <code>{e(st.command)}</code>{why}</li>")
-                out.append("</ul>")
-            for r in s.recommendations[:3]:
-                cmds = "".join(f"<div class=cmd>$ {e(c)}</div>" for c in r.research[:4])
-                out.append(f"<div class=rec><b>{e(r.title)}</b><br><span class=meta>{e(r.rationale)} "
-                           f"· prereq: {e(r.prerequisites)}</span>{cmds}"
-                           f"<div class=meta>validate: {e(r.validation)}</div></div>")
-    out.append("</div></body></html>")
-    return "\n".join(out)
+    """The HTML report lives in its own module (reporting/htmlreport.py)."""
+    from .htmlreport import html_report as _h
+    return _h(result)

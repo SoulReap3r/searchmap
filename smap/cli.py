@@ -93,6 +93,8 @@ def cmd_scan(argv: list[str]) -> int:
                         "(default hides them to cut exam noise)")
     p.add_argument("--format", choices=["terminal", "json", "markdown", "html", "atlas"], default="terminal")
     p.add_argument("-o", "--output", metavar="FILE", help="write report to a file")
+    p.add_argument("--html", nargs="?", const="", metavar="FILE",
+                   help="also save an HTML report (default name: searchmap-<target>.html) and print how to open it")
     p.add_argument("-w", "--workers", type=int, default=8)
     p.add_argument("--no-color", action="store_true")
     a = p.parse_args(argv)
@@ -203,6 +205,13 @@ def cmd_scan(argv: list[str]) -> int:
 
     # stage 4 — report
     out = _render(result, policy, a, terminal, reports)
+    if a.html is not None:
+        import re as _re
+        first = result.hosts[0].ip if result.hosts else "scan"
+        path = a.html or f"searchmap-{_re.sub(r'[^A-Za-z0-9_.-]', '_', first)}.html"
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(reports.html_report(result))
+        print(f"[+] HTML report: {os.path.abspath(path)}   open it:  xdg-open {path}", file=sys.stderr)
     if a.output and out is not None:
         open(a.output, "w").write(out)
         print(f"[+] report written to {a.output}", file=sys.stderr)
