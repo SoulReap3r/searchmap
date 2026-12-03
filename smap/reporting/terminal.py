@@ -439,7 +439,7 @@ def _key(c: Console) -> None:
     lines, not a Table - Rich drops columns when the terminal is narrow."""
     C = _CONF_STYLE
     c.print()
-    c.rule("[bold bright_white]KEY[/]", style="dim")
+    c.rule("[bold light_goldenrod1]KEY[/]", style="light_goldenrod1")
     c.print("  [bold]match[/]   is the detected version inside NVD's affected range?  "
             "[bold yellow]Not proof it is exploitable[/] - testing shows that.")
     rows = [(f"[{C['CONFIRMED']}]confirmed[/]  ", "yes: exact version pin, or a range with both ends", "test these first"),
