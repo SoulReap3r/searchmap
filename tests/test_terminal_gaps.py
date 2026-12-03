@@ -243,3 +243,36 @@ def test_unverified_kev_with_exploit_joins_the_top_tier():
     plain = CveFinding("CVE-U", confidence=Confidence.POSSIBLE, cvss_score=9.8)
     conf = CveFinding("CVE-C", confidence=Confidence.CONFIRMED, cvss_score=7.0)
     assert [f.cve_id for f in sorted([plain, conf, lead], key=lambda f: f.priority)] == ["CVE-K", "CVE-C", "CVE-U"]
+
+
+# ---- fixes found by tools/eval_corpus.py (2026-12-03) -------------------------
+def test_release_line_pin_and_bare_major_versions():
+    from smap.correlation.applicability import _release_line, build_verdict
+    from smap.core.versioning import clean_version
+    assert _release_line("6.6", "6.6.1") and _release_line("7.2", "7.2p2")
+    assert not _release_line("6", "6.6.1") and not _release_line("6.6", "6.60")
+    assert clean_version("7") == "7" and clean_version("14710") == ""
+    # the build '7' is not the '7' in '7.58'
+    assert build_verdict("7", "Drupal before 7.58 allows remote attackers") is None
+
+
+def test_generator_tag_with_url_is_parsed():
+    from smap.fingerprint.apps import _split_name_version
+    assert _split_name_version("Drupal 7 (http://drupal.org)") == ("Drupal", "7")
+    assert _split_name_version("WordPress 5.8.1") == ("WordPress", "5.8.1")
+
+
+def test_measured_ranking_rules():
+    from smap.core.models import ExploitRef
+    net = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    cond = CveFinding("CVE-COND", confidence=Confidence.PROBABLE, cvss_score=8.1, kev=True, cvss_vector=net,
+                      description="sshd before 10.6p2, when musl libc is used without PAM, lacks a workaround")
+    cond.exploits = [ExploitRef("PoC", "NVD-ref", url="http://x")]
+    local = CveFinding("CVE-LOCAL", confidence=Confidence.CONFIRMED, cvss_score=7.8, kev=True,
+                       cvss_vector="CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H")
+    v2lead = CveFinding("CVE-V2", confidence=Confidence.POSSIBLE, cvss_score=9.3, cwe=["CWE-78"],
+                        cvss_vector="AV:N/AC:M/Au:N/C:C/I:C/A:C")
+    v2lead.exploits = [ExploitRef("m", "Metasploit", path="exploit/x", is_metasploit=True)]
+    plain = CveFinding("CVE-PLAIN", confidence=Confidence.CONFIRMED, cvss_score=7.5, cvss_vector=net)
+    order = [f.cve_id for f in sorted([cond, local, plain, v2lead], key=lambda f: f.priority)]
+    assert order[:2] == ["CVE-V2", "CVE-PLAIN"] and set(order[2:]) == {"CVE-COND", "CVE-LOCAL"}

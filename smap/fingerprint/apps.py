@@ -34,7 +34,7 @@ _STOP = {
     "new tab", "my site", "my blog", "my website", "example", "hello world", "status", "api", "docs",
 }
 _NO_TITLE = re.compile(r"doesn't have a title|did not follow redirect|requested resource", re.I)
-_VER = re.compile(r"^(.*?)[\s/v]+(\d+(?:\.\d+){1,3}[\w.-]*)$")
+_VER = re.compile(r"^(.*?)[\s/v]+(\d+(?:\.\d+){0,3}[\w.-]*)$")
 
 # whatweb plugins that describe the response, not an application
 _WW_GENERIC = {
@@ -61,7 +61,8 @@ WHATWEB_TIMEOUT = 40
 
 
 def _split_name_version(text: str) -> tuple[str, str]:
-    text = text.strip()
+    # drop a trailing URL or parenthetical: 'Drupal 7 (http://drupal.org)'
+    text = re.sub(r"\s*[(\[][^)\]]*[)\]]\s*$|\s+https?://\S+$", "", text.strip()).strip()
     m = _VER.match(text)
     return (m.group(1).strip(" -/"), m.group(2)) if m else (text, "")
 

@@ -37,7 +37,7 @@ def _short_prereq(f) -> str:
     v = f.cvss_vector or ""
     if "AV:L" in v or "AV:P" in v:
         base = "local (need shell)"
-    elif "PR:N" in v:
+    elif "PR:N" in v or "Au:N" in v:    # CVSS v3 / v2 spelling
         base = "unauth"                 # no creds needed — the good case
     elif "PR:L" in v:
         base = "needs creds (user)"
@@ -198,8 +198,9 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
         named = [s for s in bare if s.product]
         unnamed = [s for s in bare if not s.product]
         if named or unnamed:
-            c.print()
+            c.print("\n")
             c.rule("[bold bright_white]OTHER OPEN PORTS[/]", style="blue")
+            c.print()
         if named:
             c.print("    [bold]named, no CVE match[/] [dim]· nmap identified these; searchmap has no CVE data "
                     "for the product - search it by hand[/]")
@@ -415,7 +416,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
 
 
 def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool = False) -> None:
-    c.print()
+    c.print("\n\n")
     title = "ATTACK SURFACE — start here (ranked per host)"
     c.rule(f"[bold bright_white]{title}{'  [deep results]' if verbose else ''}[/]", style="red")
     if not verbose:
@@ -508,8 +509,9 @@ def _key(c: Console) -> None:
     about whether the bug is reachable or exploitable on this box. Plain
     lines, not a Table - Rich drops columns when the terminal is narrow."""
     C = _CONF_STYLE
-    c.print()
+    c.print("\n")
     c.rule("[bold light_goldenrod1]KEY[/]", style="light_goldenrod1")
+    c.print()
     c.print("  [bold]match[/]   is the detected version inside NVD's affected range?  "
             "[bold yellow]Not proof it is exploitable[/] - testing shows that.")
     rows = [(f"[{C['CONFIRMED']}]confirmed[/]  ", "yes: exact version pin, or a range with both ends", "test these first"),
@@ -529,6 +531,8 @@ def _key(c: Console) -> None:
     c.print("  [bold]exploit[/] searchsploit -x <id> = on disk in Exploit-DB  ·  msf <module> = a Metasploit module exists "
             "[dim](lookup only)[/]  ·  links = web references only, listed by that command")
     c.print("  [bold]KEV[/]     on CISA's Known Exploited Vulnerabilities list: attackers really use it.  [dim]ranks it up[/]")
-    c.print("  [bold]ranked[/]  confirmed/likely first, plus unverified ones that are KEV with an exploit; then KEV, exploit, CVSS; weak and DoS last.")
+    c.print("  [bold]ranked[/]  top tier: remote confirmed/likely, plus unverified unauth leads that have a real exploit or are KEV.")
+    c.print("          [dim]below: local-only, 'likely' with a precondition and nothing to run, other unverified; weak and DoS last.[/]")
+    c.print("          [dim]within a tier: KEV, exploit on disk or module (a link counts half), then CVSS[/]")
     c.print("  [bold]detail[/]  [dim]searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]")
     c.print()

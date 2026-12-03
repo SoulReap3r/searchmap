@@ -40,7 +40,7 @@ def build_verdict(build: str, desc: str):
     wrong (ManageEngine CVE-2020-14008 says '14710 and before' in prose but
     '<=13.0' in the CPE). Returns 'affected' / 'fixed' / None."""
     d = (desc or "").lower()
-    b = re.escape(build)
+    b = re.escape(build) + r"(?![.\d])"      # '7' is not the build in '7.58'
     if any(re.search(p.format(b=b), d) for p in _BUILD_AFFECTED):
         return "affected"
     if any(re.search(p.format(b=b), d) for p in _BUILD_FIXED):
@@ -93,6 +93,15 @@ def build_major_weakness(build: str, b: dict, digits: int) -> str:
         if st is not None and st > bmaj:
             return f"range starts at {b[key]}; build {build} is {bmaj}.x"
     return ""
+
+
+def _release_line(pin: str, detected: str) -> bool:
+    """pin '6.6' vs detected '6.6.1' -> True. The pin must have at least two
+    numeric parts (a bare major is too broad) and the detected version must
+    extend it by a further numeric part."""
+    p, d = (pin or "").split("."), re.split(r"[.p-]", detected or "")
+    return (len(p) >= 2 and len(d) > len(p) and all(x.isdigit() for x in p)
+            and d[:len(p)] == p and d[len(p)].isdigit())
 
 
 def _bounds(m: dict) -> dict:
@@ -179,6 +188,12 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "") -> Optional[CveF
                 conf, ev = Confidence.POSSIBLE, f"CVE pins version {crit.version}; {unk}"
             elif eq(version, crit.version):
                 conf, ev = Confidence.CONFIRMED, f"exact version match ({crit.version})"
+            elif _release_line(crit.version, version):
+                # NVD often pins a release line ("6.6") for a bug in every
+                # patch release of it. A longer detected version on that line
+                # is likely affected; the advisory says which patch fixed it.
+                conf, ev = Confidence.PROBABLE, (f"NVD pins {crit.version}; detected {version} is on that "
+                                                 f"release line - check which patch release fixed it")
             else:
                 conf, ev = Confidence.NOT_APPLICABLE, f"affects only {crit.version}, target is {version}"
         elif has_any_bound(**b):                    # bounded range

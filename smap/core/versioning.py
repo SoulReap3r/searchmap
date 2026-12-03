@@ -132,7 +132,11 @@ def clean_version(v: str) -> str:
     if not v:
         return ""
     m = _VER_TOKEN.search(str(v))
-    return m.group(0) if m else ""
+    if m:
+        return m.group(0)
+    # a bare major ('7' from "Drupal 7") is a version; a long bare number is a build
+    bare = re.fullmatch(r"\s*v?(\d{1,3})\s*", str(v))
+    return bare.group(1) if bare else ""
 
 
 def looks_like_version(v: str) -> bool:

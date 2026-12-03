@@ -78,7 +78,7 @@ def _need(f) -> str:
     v = f.cvss_vector or ""
     if "AV:L" in v or "AV:P" in v:
         base = "local (need shell)"
-    elif "PR:N" in v:
+    elif "PR:N" in v or "Au:N" in v:
         base = "unauth"
     elif "PR:L" in v:
         base = "needs creds (user)"

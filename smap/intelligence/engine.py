@@ -34,6 +34,13 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
     build_label = version.strip() if (version and not match_version) else ""
 
     raw = nvd.fetch_cves(cpe, offline=offline)
+    # NVD's version match is exact: a CVE pinned to the release line "6.6"
+    # is not returned for 6.6.1. Ask again for the line and merge.
+    parts = match_version.split(".")
+    if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+        seen_ids = {c.get("id") for c in raw}
+        line = nvd.fetch_cves(cpe.with_version(".".join(parts[:2])), offline=offline)
+        raw = raw + [c for c in line if c.get("id") not in seen_ids]
     findings: list[CveFinding] = []
     for cve in raw:
         f = assess(cve, cpe, build_label=build_label)

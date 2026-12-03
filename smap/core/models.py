@@ -7,6 +7,21 @@ from enum import Enum
 from typing import Optional
 
 
+# Switch for the 2026-12-03 "unverified + KEV + exploit joins the top tier"
+# rule, so tools/eval_corpus.py can measure the ranking with and without it.
+PROMOTE_KEV_LEADS = True
+# Candidates measured by tools/eval_corpus.py (see the table in its docstring):
+EXPLOIT_KIND_WEIGHT = True    # exploit on disk / msf module +4, reference link only +2
+DEMOTE_CONDITIONAL = True     # 'likely' + advisory names a precondition + no usable exploit -> tier 1
+DEMOTE_LOCAL = True           # confirmed/likely but needs a shell already (AV:L/AV:P) -> tier 1
+PROMOTE_EXPLOIT_LEADS = True  # unverified, unauth network RCE-class, exploit on disk or msf module -> tier 0
+
+_CONDITION = re.compile(
+    r"\bwhen\b[^.]{0,80}\b(?:is|are)\s+(?:used|enabled|configured|set)|non-default|not the default|"
+    r"only (?:when|if|on)\b|\bif\b[^.]{0,60}\b(?:is|are)\s+(?:enabled|configured|forwarded|used)|"
+    r"certain (?:non-default )?configurations|client side", re.I)
+
+
 class Confidence(str, Enum):
     CONFIRMED = "CONFIRMED"      # exact version, or fully-bounded range includes it
     PROBABLE = "PROBABLE"        # single-bounded range, or bounded but loose parse
@@ -47,7 +62,7 @@ _CWE_IMPACT = [
     ({"CWE-22", "CWE-23", "CWE-36", "CWE-73", "CWE-610", "CWE-611", "CWE-918"}, "file read"),
     ({"CWE-269", "CWE-250", "CWE-266", "CWE-267", "CWE-268", "CWE-270", "CWE-271", "CWE-272",
       "CWE-273", "CWE-274", "CWE-276", "CWE-281", "CWE-59", "CWE-61", "CWE-732"}, "privesc"),
-    ({"CWE-79", "CWE-80", "CWE-116"}, "XSS"),
+    ({"CWE-79", "CWE-80"}, "XSS"),
     ({"CWE-352"}, "CSRF"),
     ({"CWE-200", "CWE-201", "CWE-203", "CWE-209", "CWE-212", "CWE-215", "CWE-312", "CWE-319",
       "CWE-326", "CWE-327", "CWE-330", "CWE-338", "CWE-359", "CWE-532", "CWE-538", "CWE-548"}, "info leak"),
@@ -205,8 +220,11 @@ class CveFinding:
             s += 1.5
         if self.kev:
             s += 5.0
-        if self.exploits:
+        usable = any(e.edb_id or e.is_metasploit for e in self.exploits)
+        if usable or (self.exploits and not EXPLOIT_KIND_WEIGHT):
             s += 4.0
+        elif self.exploits:
+            s += 2.0                             # a link to a write-up, nothing to run
         s += 0.6 * (self.cvss_score or 0.0)     # impact dominates (9.8 -> +5.9)
         return s
 
@@ -236,7 +254,27 @@ class CveFinding:
         # KEV list AND an exploit is on disk or a Metasploit module exists.
         # Without this a known-exploited RCE on a service that hides its
         # version sits below every versioned finding. Revert: delete this if.
-        if (tier == 1 and self.confidence == Confidence.POSSIBLE and self.kev
+        usable = any(e.edb_id or e.is_metasploit for e in self.exploits)
+        v = self.cvss_vector or ""
+        # RANKING CHANGE 2026-12-03 (revertable, measured): a one-ended range
+        # matches every older version, so 'likely' plus a stated precondition
+        # and nothing to run is a weak lead (OpenSSH "when musl libc is used
+        # without PAM" topped 9 of 19 corpus boxes). It drops a tier.
+        # RANKING CHANGE 2026-12-03 (revertable, measured): a bug that needs a
+        # shell first is not a way in, so it ranks with the leads, not above them.
+        if DEMOTE_LOCAL and tier == 0 and re.search(r"AV:[LP]", v):
+            tier = 1
+        if (DEMOTE_CONDITIONAL and tier == 0 and self.confidence == Confidence.PROBABLE
+                and not usable and _CONDITION.search(self.description or "")):
+            tier = 1
+        # RANKING CHANGE 2026-12-03 (revertable, measured): the classic
+        # foothold - unauthenticated, network, access impact, exploit on disk
+        # or a module - is top tier even when the version could not be read.
+        if (PROMOTE_EXPLOIT_LEADS and tier == 1 and self.confidence == Confidence.POSSIBLE
+                and not self.weak and usable and "AV:N" in v and ("PR:N" in v or "Au:N" in v)
+                and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read")):
+            tier = 0
+        if (PROMOTE_KEV_LEADS and tier == 1 and self.confidence == Confidence.POSSIBLE and self.kev
                 and any(e.edb_id or e.is_metasploit for e in self.exploits)):
             tier = 0
         if self.is_dos:
