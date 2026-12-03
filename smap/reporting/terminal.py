@@ -146,6 +146,8 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
                 what = f"{s.product} {s.version}".strip()
                 c.print(f"    [cyan]{s.port:<6}[/] [bright_white]{what}[/] [dim]({s.name or '?'})[/]   ·   "
                         f"searchsploit {_search_term(s.product)}")
+            c.print("    [dim]if you know the real application behind a port:[/] "
+                    "searchmap <same target or --xml> --set <port>='<product> <version>'")
         if unnamed:
             ports = " · ".join(f"[cyan]{s.port}[/]/{s.name or '?'}" for s in unnamed)
             c.print(f"\n    [dim]also open  {ports}[/]")
@@ -206,6 +208,8 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     shown = applicable if verbose else [f for f in applicable if _hi_sev(f)]
     if applicable:
         _cve_table(c, svc, applicable, shown, max_cves, verbose)
+        if svc.product and not svc.version:
+            _version_hint(c, svc)
     elif svc.product:
         c.print("    [dim]CVEs      none applicable for this exact version[/]")
 
@@ -251,6 +255,27 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
                     row.append(st.look_for)
                 et.add_row(*row)
             c.print(Padding(et, (0, 0, 0, 4)))
+
+
+_VERSION_PROBES = {
+    "dns": "dig @{ip} version.bind chaos txt +short",
+    "ssh": "nc -nv {ip} {port} </dev/null",
+    "smtp": "nc -nv {ip} {port} </dev/null",
+    "ftp": "nc -nv {ip} {port} </dev/null",
+    "http": "curl -skI http://{ip}:{port}/ | grep -i '^server'",
+}
+
+
+def _version_hint(c: Console, svc: Service) -> None:
+    """No version = every finding is 'unverified'. Say how to get the version
+    and how to feed it back, so the list becomes confirmed / not affected."""
+    key = registry.protocol_key(svc) or ""
+    probe = _VERSION_PROBES.get(key, "").format(ip=svc.host_ip, port=svc.port)
+    deep = f"nmap -sV --version-all -p {svc.port} {svc.host_ip}"
+    c.print(f"    [yellow]⚠ version unknown[/] - these are every CVE for the product, not for your build.")
+    c.print(f"      [dim]get it:[/]   {probe + '   ·   ' if probe else ''}{deep}"
+            f"   [dim]· your own host: read it from the package manager[/]")
+    c.print(f"      [dim]re-check:[/] searchmap <same target or --xml> --set {svc.port}='{svc.product} <version>'")
 
 
 def _cve_table(c: Console, svc: Service, applicable: list, shown: list,

@@ -38,6 +38,34 @@ def split_host_port(target: str) -> tuple[str, str | None]:
     return target, None
 
 
+def apply_overrides(services, overrides: list[str]) -> list[str]:
+    """--set PORT=PRODUCT VERSION (or IP:PORT=...). The trailing token is the
+    version when it starts with a digit. Marks the service so the report says
+    the identity came from the operator, and clears any stale CPE."""
+    import re
+    log = []
+    for ov in overrides:
+        where, _, what = ov.partition("=")
+        what = what.strip()
+        ip, _, port = where.strip().rpartition(":")
+        if not port.isdigit() or not what:
+            log.append(f"[!] --set {ov!r} ignored: use PORT=PRODUCT VERSION")
+            continue
+        toks = what.split()
+        version = toks.pop() if len(toks) > 1 and re.match(r"\d", toks[-1]) else ""
+        product = " ".join(toks)
+        hits = [s for s in services if s.port == int(port) and (not ip or s.host_ip == ip)]
+        if not hits:
+            log.append(f"[!] --set {ov!r}: no open port {port} in this scan")
+        for s in hits:
+            was = f"{s.product} {s.version}".strip() or s.name or "?"
+            s.product, s.version, s.resolved_cpe = product, version, ""
+            s.cpe_source = "operator --set"
+            s.notes.append(f"identity set by operator (nmap said: {was})")
+            log.append(f"[i] {s.host_ip}:{s.port} set to {product} {version}".rstrip() + f" (was {was})")
+    return log
+
+
 # ---------------------------------------------------------------- scan --------
 def cmd_scan(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="searchmap", description="scan + map a target")
@@ -48,6 +76,9 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("--cve", action="store_true", help="add nmap vuln/vulners NSE")
     p.add_argument("--deep-enum", action="store_true", help="include credentialed enum steps")
     p.add_argument("--no-fp", action="store_true", help="skip active web fingerprinting")
+    p.add_argument("--set", dest="overrides", action="append", default=[], metavar="PORT=PRODUCT VERSION",
+                   help="you know what a port really runs: override nmap and re-check against that "
+                        "(e.g. --set 53='NSD 4.1.10', --set 10.0.0.5:4506='SaltStack Salt 3000.1'). Repeatable")
     p.add_argument("--profile", choices=["exam", "lab"], default="exam")
     p.add_argument("--creds-test", action="store_true",
                    help="LAB ONLY — actively test default creds against web logins (wraps changeme)")
@@ -120,6 +151,10 @@ def cmd_scan(argv: list[str]) -> int:
             with ThreadPoolExecutor(max_workers=a.workers) as pool:
                 list(pool.map(web.fingerprint, webs))
             sources.append("active-fingerprint")
+
+    # operator overrides: the version you read off the box beats the banner
+    for line in apply_overrides(services, a.overrides):
+        print(line, file=sys.stderr)
 
     # stage 3 — intelligence
     print(f"[*] correlating CVEs/exploits via NVD+EPSS+KEV+Exploit-DB"

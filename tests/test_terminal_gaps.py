@@ -119,3 +119,20 @@ def test_search_term_skips_a_bare_vendor_word():
     from smap.reporting.terminal import _search_term
     assert _search_term("ZeroMQ ZMTP") == "zeromq"
     assert _search_term("Microsoft Exchange smtpd") == "'microsoft exchange'"
+
+
+def test_set_override_replaces_identity_and_parses_version():
+    from smap.cli import apply_overrides
+    a = Service(4506, "tcp", "zmtp", product="ZeroMQ ZMTP", version="2.0", host_ip="10.0.0.5")
+    b = Service(53, "tcp", "domain", product="NLnet Labs NSD", host_ip="10.0.0.5")
+    log = apply_overrides([a, b], ["10.0.0.5:4506=SaltStack Salt 3000.1", "53=NSD 4.1.10", "99=x 1", "bad"])
+    assert (a.product, a.version) == ("SaltStack Salt", "3000.1") and a.cpe_source == "operator --set"
+    assert (b.product, b.version) == ("NSD", "4.1.10")
+    assert sum("[!]" in l for l in log) == 2
+
+
+def test_versionless_service_says_how_to_get_and_feed_back_the_version():
+    svc = Service(53, "tcp", "domain", product="NLnet Labs NSD", host_ip="10.10.10.5")
+    svc.findings = [CveFinding("CVE-2000-1", confidence=Confidence.POSSIBLE, cvss_score=8.0, cvss_severity="HIGH")]
+    out = _render([svc])
+    assert "version unknown" in out and "--set 53='NLnet Labs NSD <version>'" in out
