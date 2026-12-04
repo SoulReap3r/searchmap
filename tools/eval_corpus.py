@@ -127,6 +127,61 @@ BOXES = [
      [S(80, "http", "Microsoft IIS httpd", "7.5"), S(1433, "ms-sql-s", "Microsoft SQL Server 2012", "11.00.2100")]),
     ("B3 CONTROL current nginx + ssh", None,
      [S(22, "ssh", "OpenSSH", "8.4p1"), S(80, "http", "nginx", "1.18.0")]),
+    # ---- batch 4 (2026-12-04): taken from one published write-up set (Proving
+    # Grounds Practice, rahuldhawan.gitbook.io/braindump). Only what each
+    # write-up shows of the scan is used: nmap lines where quoted, the
+    # author's own port summary otherwise. Expected ids are the Exploit-DB
+    # id the write-up cites plus the CVE Exploit-DB records for it.
+    ("B4 snookums: simple php photo gallery (page title)", ["EDB-48424", "EDB-7786", "CVE-2009-0423"],
+     [S(21, "ftp", "vsftpd", "3.0.2"), S(22, "ssh", "OpenSSH", "7.4"),
+      S(80, "http", "Apache httpd", "2.4.6", extrainfo="(CentOS) PHP/5.4.16", scripts={"http-title": "Simple PHP Photo Gallery"}),
+      S(445, "netbios-ssn", "Samba smbd", "4.10.4"), S(3306, "mysql", "MySQL")]),
+    ("B4 jacko: H2 console, no version", ["EDB-49384", "EDB-45506", "CVE-2018-10054"],
+     [S(80, "http", "Microsoft IIS httpd", "10.0", scripts={"http-title": "H2 Database Engine (redirect)"}),
+      S(8082, "http", "H2 database http console", scripts={"http-title": "H2 Console"})]),
+    ("B4 kevin: HP Power Manager (page title)", ["CVE-2009-2685", "CVE-2009-3999"],
+     [S(80, "http", "GoAhead WebServer", scripts={"http-title": "HP Power Manager"}),
+      S(445, "microsoft-ds", "Windows 7 Ultimate N 7600 microsoft-ds")]),
+    ("B4 internal: windows smb (OS banner only)", ["CVE-2009-3103"],
+     [S(135, "msrpc", "Microsoft Windows RPC"),
+      S(445, "microsoft-ds", "Windows Server (R) 2008 Standard 6001 Service Pack 1 microsoft-ds"),
+      S(3389, "ms-wbt-server", "Microsoft Terminal Service")]),
+    ("B4 internal, second pass: the smb-vuln script result is in the scan", ["CVE-2009-3103"],
+     [S(135, "msrpc", "Microsoft Windows RPC"),
+      S(445, "microsoft-ds", "Windows Server (R) 2008 Standard 6001 Service Pack 1 microsoft-ds",
+        scripts={"smb-vuln-cve2009-3103": "\n  VULNERABLE:\n  SMBv2 exploit (CVE-2009-3103, Microsoft Security Advisory 975497)\n"
+                 "    State: VULNERABLE\n    IDs:  CVE:CVE-2009-3103"})]),
+    ("B4 clamav: sendmail 8.13.4 + milter", ["CVE-2007-4560"],
+     [S(22, "ssh", "OpenSSH", "3.8.1p1"), S(25, "smtp", "Sendmail", "8.13.4/8.13.4/Debian-3sarge3")]),
+    ("B4 bratarina: OpenSMTPD banner says 2.0.0", ["CVE-2020-7247"],
+     [S(22, "ssh", "OpenSSH", "7.6p1"), S(25, "smtp", "OpenSMTPD", "2.0.0"), S(80, "http", "nginx", "1.14.0"),
+      S(445, "netbios-ssn", "Samba smbd", "4.7.6")]),
+    ("B4 nibbles: postgresql 11.3 on 5437", ["CVE-2019-9193", "EDB-50847"],
+     [S(21, "ftp", "vsftpd", "3.0.3"), S(22, "ssh", "OpenSSH", "7.9p1"), S(80, "http", "Apache httpd", "2.4.38"),
+      S(5437, "postgresql", "PostgreSQL DB", "11.3")]),
+    ("B4 fanatastic: grafana, no version", ["CVE-2021-43798"],
+     [S(22, "ssh", "OpenSSH", "8.2p1"), S(3000, "http", "Grafana http"), S(9090, "http", "Golang net/http server", extrainfo="Go-IPFS json-rpc or InfluxDB API")]),
+    ("B4 levram: gerapy (page title)", ["CVE-2021-43857", "CVE-2021-32849"],
+     [S(22, "ssh", "OpenSSH", "8.9p1"),
+      S(8000, "http", "WSGIServer", "0.2", extrainfo="Python 3.10.6", scripts={"http-title": "Gerapy"})]),
+    ("B4 pelican: exhibitor for zookeeper (page title)", ["CVE-2019-5029", "EDB-48654"],
+     [S(22, "ssh", "OpenSSH", "7.9p1"), S(2181, "zookeeper", "Zookeeper", "3.4.6-1569965"),
+      S(8080, "http", "Jetty", "1.0", scripts={"http-title": "Exhibitor for ZooKeeper"})]),
+    ("B4 helpdesk: manageengine behind a tomcat banner", ["CVE-2014-5301"],
+     [S(135, "msrpc", "Microsoft Windows RPC"),
+      S(445, "microsoft-ds", "Windows Server (R) 2008 Standard 6001 Service Pack 1 microsoft-ds"),
+      S(8080, "http", "Apache Tomcat/Coyote JSP engine", "1.1")]),
+    ("B4 algernon: smartermail behind an IIS banner", ["CVE-2019-7214", "EDB-49216"],
+     [S(21, "ftp", "Microsoft ftpd"), S(80, "http", "Microsoft IIS httpd", "10.0", scripts={"http-title": "IIS Windows"}),
+      S(9998, "http", "Microsoft IIS httpd", "10.0")]),
+    ("B4 CONTROL authby: zftpserver + apache 2.2.21 (way in is passwords)", None,
+     [S(21, "ftp", "zFTPServer", "6.0"), S(242, "http", "Apache httpd", "2.2.21", extrainfo="(Win32) PHP/5.3.8"),
+      S(3145, "zftp-admin", "zFTPServer admin")]),
+    ("B4 CONTROL wombo: redis 5.0.9 (way in is config)", None,
+     [S(22, "ssh", "OpenSSH", "7.4p1"), S(80, "http", "nginx", "1.10.3"), S(6379, "redis", "Redis key-value store", "5.0.9"),
+      S(27017, "mongodb", "MongoDB", "4.0.18")]),
+    ("B4 CONTROL access: apache 2.4.48 (way in is an upload bug)", None,
+     [S(80, "http", "Apache httpd", "2.4.48", extrainfo="(Win64) OpenSSL/1.1.1k PHP/8.0.7", scripts={"http-title": "Access The Event"})]),
     # ---- no CVE foothold: what gets promoted when nothing should be?
     ("CONTROL modern linux web", None,
      [S(22, "ssh", "OpenSSH", "8.9p1"), S(80, "http", "Apache httpd", "2.4.52"), S(3306, "mysql", "MySQL", "8.0.30")]),
@@ -173,7 +228,10 @@ def main():
     show_tops = "--tops" in sys.argv
     from smap.fingerprint import apps
     rows = []
+    only = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")), "")
     for name, expect, svcs in BOXES:
+        if only and not name.startswith(only):
+            continue
         services = []
         for d in svcs:
             scripts = d.pop("scripts", {})
@@ -211,9 +269,10 @@ def main():
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3"))),
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4"))),
                         ("batch 2 (added after)", lambda n: n.startswith("B2")),
-                        ("batch 3 (added last)", lambda n: n.startswith("B3"))):
+                        ("batch 3 (added after)", lambda n: n.startswith("B3")),
+                        ("batch 4 (added last)", lambda n: n.startswith("B4"))):
         scored = [r for r in rows if r[1] and pick(r[0])]
         if not scored:
             continue

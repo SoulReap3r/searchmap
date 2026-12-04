@@ -1,3 +1,4 @@
+..............................................................
 box                                              expected              rank rules off   of  detail
 apache-2.4.49 path traversal                     CVE-2021-41773           1         1   57  confirmed, file read, kev=y, exp=10
       top1: 80    CVE-2021-41773   confirmed  file read   cvss 9.8 kev=y exp=10
@@ -95,7 +96,7 @@ B2 IIS 6.0 webdav                                CVE-2017-7269            1     
       top1: 80    CVE-2017-7269    confirmed  RCE         cvss 9.8 kev=y exp=8
       top2: 80    CVE-2009-1535    confirmed  auth bypass cvss 7.5 kev=n exp=4
       top3: 80    CVE-2008-1446    confirmed  crash/RCE?  cvss 9.0 kev=n exp=0
-B2 tomcat 8.5.19 PUT jsp                         CVE-2017-12617           1         2   37  confirmed, upload, kev=y, exp=5
+B2 tomcat 8.5.19 PUT jsp                         CVE-2017-12617           1         2   38  confirmed, upload, kev=y, exp=5
       top1: 8080  CVE-2017-12617   confirmed  upload      cvss 8.1 kev=y exp=5
       top2: 8080  CVE-2025-24813   likely     RCE         cvss 9.8 kev=y exp=3
       top3: 8080  CVE-2020-1938    confirmed  RCE         cvss 9.8 kev=y exp=4
@@ -165,6 +166,66 @@ B3 CONTROL current nginx + ssh                   (none)                   -     
       top1: 80    CVE-2021-23017   confirmed  RCE?        cvss 7.7 kev=n exp=1
       top2: 22    CVE-2021-28041   confirmed  RCE         cvss 7.1 kev=n exp=0
       top3: 22    CVE-2026-35385   likely     privesc     cvss 7.5 kev=n exp=0
+B4 snookums: simple php photo gallery (page title) EDB-48424        not found not found   94  
+      top1: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
+      top2: 80    CVE-2021-40438   likely     file read   cvss 9.0 kev=y exp=0
+      top3: 80    CVE-2016-0736    confirmed  info leak   cvss 7.5 kev=n exp=1
+B4 jacko: H2 console, no version                 EDB-49384                3         2    5  unverified, RCE, kev=n, exp=1
+      top1: 8082  CVE-2024-31214   unverified upload      cvss 9.6 kev=n exp=1 [port lead]
+      top2: 8082  CVE-2010-3964    unverified RCE         cvss 7.5 kev=n exp=2 [port lead]
+      top3: 8082  CVE-2018-10054   unverified RCE         cvss 8.8 kev=n exp=1
+B4 kevin: HP Power Manager (page title)          CVE-2009-2685            4         1    6  unverified, crash/RCE?, kev=n, exp=2
+      top1: 80    CVE-2002-1951    unverified RCE         cvss 7.5 kev=n exp=3
+      top2: 80    CVE-2001-0228    unverified file read   cvss 5.0 kev=n exp=1
+      top3: 80    CVE-2002-0680    unverified file read   cvss 5.0 kev=n exp=1
+B4 internal: windows smb (OS banner only)        CVE-2009-3103    not found not found    2  
+      top1: 3389  CVE-2019-0708    unverified RCE         cvss 9.8 kev=y exp=6 [port lead]
+      top2: 3389  CVE-2012-0002    unverified RCE         cvss 9.3 kev=n exp=3 [port lead]
+B4 internal, second pass: the smb-vuln script result is in the scan CVE-2009-3103            1         1    1  confirmed, RCE, kev=n, exp=9
+      top1: 445   CVE-2009-3103    confirmed  RCE         cvss 10.0 kev=n exp=9 [nmap script]
+B4 clamav: sendmail 8.13.4 + milter              CVE-2007-4560    not found not found   22  
+      top1: 25    CVE-2006-0058    confirmed  RCE         cvss 7.6 kev=n exp=1
+      top2: 22    CVE-2010-4478    confirmed  auth bypass cvss 9.8 kev=n exp=1
+      top3: 22    CVE-2024-6387    likely     RCE?        cvss 8.1 kev=n exp=9
+B4 bratarina: OpenSMTPD banner says 2.0.0        CVE-2020-7247    not found not found   36  
+      top1: 445   CVE-2018-1139    confirmed  RCE?        cvss 8.1 kev=n exp=1
+      top2: 80    CVE-2021-23017   confirmed  RCE?        cvss 7.7 kev=n exp=1
+      top3: 25    CVE-2020-8794    likely     RCE         cvss 9.8 kev=n exp=7
+B4 nibbles: postgresql 11.3 on 5437              CVE-2019-9193            3        10   87  likely, RCE, kev=n, exp=4
+      top1: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
+      top2: 80    CVE-2021-40438   likely     file read   cvss 9.0 kev=y exp=0
+      top3: 5437  CVE-2019-9193    likely     RCE         cvss 7.2 kev=n exp=4 [exploit title]
+B4 fanatastic: grafana, no version               CVE-2021-43798           2         3   20  unverified, file read, kev=y, exp=3
+      top1: 9090  CVE-2023-32315   unverified file read   cvss 8.6 kev=y exp=1 [port lead]
+      top2: 3000  CVE-2021-43798   unverified file read   cvss 7.5 kev=y exp=3
+      top3: 9090  CVE-2024-12029   unverified RCE         cvss 9.8 kev=n exp=1 [port lead]
+B4 levram: gerapy (page title)                   CVE-2021-43857           2         7    9  unverified, RCE, kev=n, exp=2
+      top1: 22    CVE-2024-6387    confirmed  RCE?        cvss 8.1 kev=n exp=9
+      top2: 8000  CVE-2021-43857   unverified RCE         cvss 9.8 kev=n exp=2 [Gerapy]
+      top3: 22    CVE-2023-28531   confirmed  RCE?        cvss 9.8 kev=n exp=0
+B4 pelican: exhibitor for zookeeper (page title) CVE-2019-5029            2        19   19  unverified, RCE, kev=n, exp=2
+      top1: 2181  CVE-2017-5637    confirmed  auth bypass cvss 7.5 kev=n exp=1
+      top2: 8080  CVE-2019-5029    unverified RCE         cvss 9.8 kev=n exp=2 [Exhibitor for ZooKeeper]
+      top3: 8080  CVE-2009-1523    confirmed  file read   cvss 5.0 kev=n exp=2
+B4 helpdesk: manageengine behind a tomcat banner CVE-2014-5301    not found not found   12  
+      top1: 8080  CVE-2025-24813   unverified RCE         cvss 9.8 kev=y exp=3
+      top2: 8080  CVE-2017-12617   unverified upload      cvss 8.1 kev=y exp=5
+      top3: 8080  CVE-2020-1938    unverified RCE         cvss 9.8 kev=y exp=4
+B4 algernon: smartermail behind an IIS banner    CVE-2019-7214            1         1    2  unverified, RCE, kev=n, exp=2
+      top1: 9998  CVE-2019-7214    unverified RCE         cvss 9.8 kev=n exp=2 [port lead]
+      top2: 9998  CVE-2018-1335    unverified RCE?        cvss 8.1 kev=n exp=3 [port lead]
+B4 CONTROL authby: zftpserver + apache 2.2.21 (way in is passwords) (none)                   -         -   26  
+      top1: 242   CVE-2021-40438   likely     file read   cvss 9.0 kev=y exp=0
+      top2: 242   CVE-2021-44790   likely     RCE         cvss 9.8 kev=n exp=2
+      top3: 242   CVE-2014-0226    confirmed  RCE         cvss 6.8 kev=n exp=2
+B4 CONTROL wombo: redis 5.0.9 (way in is config) (none)                   -         -   32  
+      top1: 27017 CVE-2025-14847   confirmed  —           cvss 8.7 kev=y exp=3
+      top2: 80    CVE-2021-23017   confirmed  RCE?        cvss 7.7 kev=n exp=1
+      top3: 6379  CVE-2018-11218   likely     RCE         cvss 9.8 kev=n exp=3
+B4 CONTROL access: apache 2.4.48 (way in is an upload bug) (none)                   -         -   50  
+      top1: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
+      top2: 80    CVE-2021-40438   likely     file read   cvss 9.0 kev=y exp=0
+      top3: 80    CVE-2021-33193   confirmed  —           cvss 7.5 kev=n exp=1
 CONTROL modern linux web                         (none)                   -         -   54  
       top1: 80    CVE-2024-38475   confirmed  RCE?        cvss 9.1 kev=y exp=0
       top2: 22    CVE-2024-6387    confirmed  RCE?        cvss 8.1 kev=n exp=9
@@ -179,4 +240,6 @@ batch 1 (rules were tuned on these): #1 15/16   top 3 16/16   not found 0   (top
 
 batch 2 (added after): #1 6/11   top 3 10/11   not found 1   (top 3 with the measured rules off: 8/11)
 
-batch 3 (added last): #1 9/12   top 3 12/12   not found 0   (top 3 with the measured rules off: 11/12)
+batch 3 (added after): #1 9/12   top 3 12/12   not found 0   (top 3 with the measured rules off: 11/12)
+
+batch 4 (added last): #1 2/13   top 3 7/13   not found 5   (top 3 with the measured rules off: 5/13)

@@ -318,3 +318,18 @@ def test_exploit_backed_access_bug_is_headline_despite_medium_cvss():
     f.exploits = [ExploitRef("usermap", "Metasploit", path="exploit/multi/samba/usermap_script",
                              is_metasploit=True, verified=True)]
     assert f.headline
+
+
+def test_exploit_title_version_ranges():
+    from smap.intelligence.engine import title_covers as c
+    assert c("PostgreSQL 9.3-11.7 - Authenticated RCE", "11.3")
+    assert not c("PostgreSQL 9.3-11.7 - Authenticated RCE", "12.1")
+    assert c("Foo < 2.4.1 - RCE", "2.3") and not c("Foo < 2.4.1 - RCE", "2.4.1")
+    assert not c("Sendmail with clamav-milter < 0.91.2 - RCE", "8.13.4")
+    assert not c("HFS 2.3.x - RCE", "2.3") and not c("Apache 2.4.49 - Path Traversal", "2.4.49")
+
+
+def test_nse_vuln_script_regex_needs_a_vulnerable_state():
+    from smap.intelligence.engine import _NSE_VULN
+    assert _NSE_VULN.search("  VULNERABLE:\n  SMBv2 exploit\n    State: VULNERABLE")
+    assert not _NSE_VULN.search("vulners:\n  cpe:/a:openbsd:openssh:7.4:\n    CVE-2023-38408 9.8")

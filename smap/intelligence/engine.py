@@ -244,6 +244,66 @@ def _lead_finding(cid: str, component: str, *, offline: bool, evidence: str) -> 
     return f
 
 
+_T_RANGE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)+)\s*(-|<=|<|to)\s*(\d+(?:\.\d+)+)(?![\d.])")
+_T_BELOW = re.compile(r"(?<![\d.]\s)(?<![\d.])(<=|<)\s*(\d+(?:\.\d+)+)(?![\d.])")
+
+
+def title_covers(title: str, ver: str) -> bool:
+    """Does an exploit TITLE state a version range that holds *ver*?
+    'PostgreSQL 9.3-11.7 - ...' holds 11.3; 'Foo < 2.4.1' holds 2.3."""
+    from ..core.versioning import compare, InvalidVersion
+    try:
+        for lo, op, hi in _T_RANGE.findall(title):
+            if compare(lo, hi) < 0 and compare(ver, lo) >= 0 and \
+                    (compare(ver, hi) < 0 or (op != "<" and compare(ver, hi) == 0)):
+                return True
+        if not _T_RANGE.search(title):
+            for op, hi in _T_BELOW.findall(title):
+                if compare(ver, hi) < 0 or (op == "<=" and compare(ver, hi) == 0):
+                    return True
+    except InvalidVersion:
+        return False
+    return False
+
+
+def _range_title_leads(svc: Service, ver: str, *, offline: bool) -> None:
+    """Exploit-DB titles that give a version RANGE holding the detected
+    version. They are checked even when NVD matched other CVEs: the exploit
+    author's range and NVD's often differ (PostgreSQL COPY FROM PROGRAM)."""
+    variants = nvd._query_variants(svc.product)
+    name = variants[min(1, len(variants) - 1)]          # banner words (httpd, daemon) removed
+    words = [w for w in re.findall(r"[a-z0-9]+", name.lower()) if len(w) > 2]
+    if not words:
+        return
+    seen = {f.cve_id for f in svc.findings}
+    added = 0
+    for e in exploitdb.by_query(" ".join(words)):
+        low = e.title.lower()
+        if added >= 3 or not all(w in low for w in words):
+            continue
+        # the range must be stated for THIS product: it follows the product
+        # name directly ('PostgreSQL 9.3-11.7'), not another one's
+        # ('Apache + PHP < 5.3.12' is about PHP)
+        m = re.search(re.escape(words[-1]) + r"\w*\s+(?:versions?\s+|v)?((?:<=?\s*)?\d[\d.]*(?:\s*(?:-|<=?|to)\s*\d[\d.]*)?)", low)
+        if not m or not title_covers(m.group(1), ver):
+            continue
+        if re.search(r"denial of service|\bdos\b|\(poc\)|cross[- ]site|local privilege", low):
+            continue
+        for cid in e.cves:
+            if cid in seen or not cid.upper().startswith("CVE-"):
+                continue
+            seen.add(cid)
+            f = _lead_finding(cid, "exploit title", offline=offline, evidence=(
+                f"Exploit-DB entry '{e.title}' states a version range that holds {ver}"))
+            if f:
+                # the exploit's author names this version as affected: one
+                # source says yes, so it is 'likely', not 'version unknown'
+                f.confidence = Confidence.PROBABLE
+                f.missing_evidence = ["NVD's own range does not include this version; test to settle it"]
+                svc.findings.append(f)
+                added += 1
+
+
 def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
     """Exploit-DB as the bridge when NVD's dictionary cannot name the product:
     search exploit TITLES for the banner's product words plus its version.
@@ -256,6 +316,7 @@ def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
         return
     line = ".".join(ver.split(".")[:2])
     had_findings = bool(svc.findings)
+    _range_title_leads(svc, ver, offline=offline)
     hits = [e for e in svc.exploits if line in e.title]
     if not hits:
         for q in nvd._query_variants(svc.product):
@@ -298,6 +359,34 @@ def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
                 f"Exploit-DB entry '{e.title}' names this product and version; NVD has no "
                 f"product match for the banner"))
             if f:
+                svc.findings.append(f)
+    svc.findings.sort(key=lambda f: f.priority)
+
+
+_NSE_VULN = re.compile(r"State:\s*(LIKELY\s+)?VULNERABLE|^\s*VULNERABLE:", re.M)
+
+
+def _script_findings(svc: Service, *, offline: bool) -> None:
+    """An nmap vuln script that reports VULNERABLE has TESTED the service, so
+    its CVE is a finding in its own right - the only way SMB bugs such as
+    MS17-010 or MS09-050 show up, since no banner carries them. Scripts that
+    merely list CVEs for a version (vulners) are not read here."""
+    by_id = {f.cve_id: f for f in svc.findings}
+    for sid, out in (svc.scripts or {}).items():
+        if not _NSE_VULN.search(out or "") or re.search(r"NOT VULNERABLE", out):
+            continue
+        cves = list(dict.fromkeys(c.upper() for c in re.findall(r"CVE-\d{4}-\d{4,7}", sid + " " + out, re.I)))
+        for cid in cves[:4]:
+            f = by_id.get(cid) or _lead_finding(cid, "nmap script", offline=offline, evidence="")
+            if not f:
+                continue
+            f.confidence = Confidence.CONFIRMED
+            f.weak = ""
+            f.component = "nmap script"
+            f.evidence = [f"nmap script {sid} tested this service and reports VULNERABLE"]
+            f.missing_evidence = []
+            if cid not in by_id:
+                by_id[cid] = f
                 svc.findings.append(f)
     svc.findings.sort(key=lambda f: f.priority)
 
@@ -377,6 +466,7 @@ def enrich_service(svc: Service, *, offline: bool = False,
     svc.default_creds = creds.defaults_for(svc.product or svc.name)
     if not svc.product:
         _enrich_apps(svc, offline=offline, include_not_applicable=include_not_applicable)
+        _script_findings(svc, offline=offline)
         if not svc.findings:
             _port_leads(svc, offline=offline)
         return
@@ -423,3 +513,4 @@ def enrich_service(svc: Service, *, offline: bool = False,
         exs.sort(key=lambda e: (0 if hot.search(e.title) else 1, 0 if e.is_metasploit else 1))
         svc.exploits = exs[:10]
     _exploit_title_leads(svc, offline=offline)
+    _script_findings(svc, offline=offline)

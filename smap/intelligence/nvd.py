@@ -190,6 +190,15 @@ def resolve_app_cpe(name: str, version: str = "", *, offline: bool = False) -> O
     for an nmap product string and wrong for a word off a web page ('Home'
     would match something). Here the NVD product must BE the name: alias hit,
     or a CPE whose product (or vendor) equals the normalised name."""
+    # 'Exhibitor for ZooKeeper': the application is what stands before 'for'
+    head = re.split(r"\s+for\s+", name.strip(), maxsplit=1, flags=re.I)[0]
+    if head and head != name.strip() and len(head) >= 4:
+        return (_resolve_app_exact(name, version, offline=offline)
+                or _resolve_app_exact(head, version, offline=offline))
+    return _resolve_app_exact(name, version, offline=offline)
+
+
+def _resolve_app_exact(name: str, version: str = "", *, offline: bool = False) -> Optional[CPE]:
     hit = alias_lookup(name) if normalize_product(name) in __import__(
         "smap.core.cpe", fromlist=["ALIASES"]).ALIASES else None
     if hit:
@@ -214,8 +223,18 @@ def resolve_app_cpe(name: str, version: str = "", *, offline: bool = False) -> O
             c = CPE.parse(cname)
         except ValueError:
             continue
-        if c.part == "a" and (c.product in want or (c.vendor in want and c.product.startswith(c.vendor))):
+        # 'HP Power Manager' is vendor hp, product power_manager
+        if c.part == "a" and (c.product in want or f"{c.vendor}_{c.product}" in want
+                              or (c.vendor in want and c.product.startswith(c.vendor))):
             return CPE(c.part, c.vendor, c.product, version or "*")
+    # NVD's dictionary is incomplete: some products exist only inside CVE
+    # records (hp:power_manager). Read the name as '<vendor> <product>' and
+    # keep the guess only if NVD has CVEs filed under exactly that pair.
+    words = norm.split()
+    if len(words) >= 2 and not offline:
+        guess = CPE("a", words[0], "_".join(words[1:]), "*")
+        if fetch_cves(guess, offline=offline, max_pages=1):
+            return CPE(guess.part, guess.vendor, guess.product, version or "*")
     return None
 
 

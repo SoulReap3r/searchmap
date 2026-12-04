@@ -111,5 +111,18 @@ def ingest(path: str) -> list[Host]:
             if cves:
                 svc.notes.append("nmap NSE flagged: " + ", ".join(sorted(cves)))
             host.services.append(svc)
+        # Host scripts (smb-vuln-*, smb-os-discovery) hang off the host, not a
+        # port. Give them to the service they tested so they are read like
+        # any other script: SMB scripts to 445/139, the rest to the first port.
+        for scr in h.findall("./hostscript/script"):
+            sid, out = scr.get("id") or "", (scr.get("output", "") or "").strip()
+            if not sid or not host.services:
+                continue
+            smb = [s for s in host.services if s.port in (445, 139)]
+            target = (smb if sid.startswith(("smb", "samba")) and smb else host.services)[0]
+            target.scripts.setdefault(sid, out)
+            found = sorted(set(CVE_RE.findall(out)))
+            if found:
+                target.notes.append("nmap NSE flagged: " + ", ".join(found))
         hosts.append(host)
     return hosts
