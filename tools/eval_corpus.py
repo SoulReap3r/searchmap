@@ -182,6 +182,20 @@ BOXES = [
       S(27017, "mongodb", "MongoDB", "4.0.18")]),
     ("B4 CONTROL access: apache 2.4.48 (way in is an upload bug)", None,
      [S(80, "http", "Apache httpd", "2.4.48", extrainfo="(Win64) OpenSSL/1.1.1k PHP/8.0.7", scripts={"http-title": "Access The Event"})]),
+    # ---- header boxes (2026-12-04): the response headers searchmap's own GET
+    # sees, as curl -v shows them. Salt's is quoted from the user's lab output;
+    # Jenkins sends X-Jenkins on every response.
+    ("H salt master, X-Upstream header on 8000", ["CVE-2020-11651"],
+     [S(22, "ssh", "OpenSSH", "7.4"), S(80, "http", "nginx", "1.16.1"),
+      S(4505, "zmtp", "ZeroMQ ZMTP", "2.0"), S(4506, "zmtp", "ZeroMQ ZMTP", "2.0"),
+      S(8000, "http", "nginx", "1.16.1", headers={"Server": "nginx/1.16.1", "X-Upstream": "salt-api/3000-1"})]),
+    ("H jenkins 2.137 behind a Jetty banner, X-Jenkins header", ["CVE-2018-1000861", "CVE-2019-1003000"],
+     [S(22, "ssh", "OpenSSH", "7.6p1"),
+      S(8080, "http", "Jetty", "9.4.z-SNAPSHOT", headers={"Server": "Jetty(9.4.z-SNAPSHOT)", "X-Jenkins": "2.137",
+                                                          "X-Hudson": "1.395", "X-Content-Type-Options": "nosniff"})]),
+    ("H CONTROL headers that name no application", None,
+     [S(80, "http", "nginx", "1.18.0", headers={"Server": "nginx/1.18.0", "Via": "1.1 google", "X-Request-Id": "8f1c2a",
+                                                "X-Frame-Options": "DENY", "Content-Type": "text/html; charset=utf-8"})]),
     # ---- no CVE foothold: what gets promoted when nothing should be?
     ("CONTROL modern linux web", None,
      [S(22, "ssh", "OpenSSH", "8.9p1"), S(80, "http", "Apache httpd", "2.4.52"), S(3306, "mysql", "MySQL", "8.0.30")]),
@@ -235,9 +249,11 @@ def main():
         services = []
         for d in svcs:
             scripts = d.pop("scripts", {})
+            headers = d.pop("headers", {})
             s = Service(d["port"], "tcp", d["name"], product=d["product"], version=d["version"],
                         extrainfo=d.pop("extrainfo", ""), host_ip="10.9.9.9")
             s.scripts = scripts
+            apps.from_headers(s, headers)
             apps.from_nmap_scripts(s)
             apps.from_extrainfo(s)
             services.append(s)
@@ -269,10 +285,11 @@ def main():
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4"))),
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "H "))),
                         ("batch 2 (added after)", lambda n: n.startswith("B2")),
                         ("batch 3 (added after)", lambda n: n.startswith("B3")),
-                        ("batch 4 (added last)", lambda n: n.startswith("B4"))):
+                        ("batch 4 (added last)", lambda n: n.startswith("B4")),
+                        ("header boxes", lambda n: n.startswith("H "))):
         scored = [r for r in rows if r[1] and pick(r[0])]
         if not scored:
             continue
