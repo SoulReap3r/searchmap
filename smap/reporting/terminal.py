@@ -515,7 +515,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
     _key(c)
 
 
-def _key(c: Console) -> None:
+def _key(c: Console, full: bool = False) -> None:
     """The legend. Printed once, at the end, so every label in the report has
     a definition on the same screen. 'match' is the word that needs it most:
     it is about the VERSION fitting NVD's affected range, and says nothing
@@ -538,6 +538,10 @@ def _key(c: Console) -> None:
             "[bold red]RCE[/] · [bold red]upload[/] · [red]SQLi[/] · [red]auth bypass[/] · [red]privesc[/] · "
             "[dark_orange3]file read[/] · [yellow]info leak[/] · [yellow]XSS[/] · [dim]DoS[/]")
     c.print("          [dim]? = CWE and vector disagree, read the advisory.  DoS = no shell, off-limits on the exam[/]")
+    if not full:
+        c.print("  [dim]full key (need, exp, exploit, KEV, ranking): searchmap --help[/]")
+        c.print()
+        return
     c.print("  [bold]need[/]    what you must already have:  "
             "unauth · creds (user/admin) · local (need shell) · + user-interaction")
     c.print("  [bold]exp[/]     how many public exploits, and the best kind: edb = on disk in Exploit-DB · msf = Metasploit module · links = web references only, listed by that command")
@@ -549,3 +553,8 @@ def _key(c: Console) -> None:
     c.print("          [dim]within a tier: KEV, exploit on disk or module (a link counts half), then CVSS[/]")
     c.print("  [bold]detail[/]  [dim]searchmap cve <ID>  ·  nvd.nist.gov/vuln/detail/<ID>[/]")
     c.print()
+
+
+def print_key() -> None:
+    """The whole legend, for `searchmap --help`."""
+    _key(Console(width=min(MAX_WIDTH, Console().width)), full=True)

@@ -370,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if argv and argv[0] in ("-h", "--help"):
         print(__doc__)
+        from .reporting import terminal
+        terminal.print_key()
         return 0
     if argv and argv[0] in SUBCOMMANDS:
         return SUBCOMMANDS[argv[0]](argv[1:])
