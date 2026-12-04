@@ -250,6 +250,23 @@ class CveFinding:
         return s
 
     @property
+    def go_first(self) -> bool:
+        """Everything we can know from a scan lines up: the version is inside
+        the affected range (or an nmap script tested it), it needs no login
+        and no user to click, it gives access, and a ready exploit exists.
+        A display marker only - it does not change the ranking, and it is
+        not a guarantee: patches, config and firewalls are not in a banner."""
+        v = self.cvss_vector or ""
+        return (self.confidence == Confidence.CONFIRMED and not self.weak and not self.is_dos
+                and "AV:N" in v and ("PR:N" in v or "Au:N" in v) and "UI:R" not in v
+                and self.impact in ("RCE", "upload", "auth bypass")
+                # proof it is used in practice, not only that code exists:
+                # a Metasploit exploit module, or the KEV list
+                and any(e.edb_id or e.is_metasploit for e in self.exploits)
+                and (self.kev or any(e.is_metasploit for e in self.exploits))
+                and not _CONDITION.search(self.description or ""))
+
+    @property
     def priority(self) -> tuple:
         """Sort key (ascending = most important first). Tier keeps uncertain
         findings below likely ones; within a tier, rank by actionability."""

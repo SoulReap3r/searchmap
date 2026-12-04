@@ -66,6 +66,9 @@ _HI = {"RCE", "upload", "SQLi", "auth bypass", "privesc"}
 _MID = {"file read", "RCE?", "crash/RCE?"}
 
 
+_GO = ("<b style='color:#c678dd;white-space:nowrap' title='version confirmed, no login, "
+       "gives access, proven exploit'> !! go first</b>")
+
 def _short(text: str, limit: int = 170) -> str:
     t = " ".join((text or "").split())
     m = re.search(r"(?<=[a-z0-9)\]])\. (?=[A-Z])", t)
@@ -118,7 +121,7 @@ def _cve_rows(findings, with_port=None) -> str:
         port = f"<td class='n'>{n}</td><td class='n'>{with_port[id(f)]}</td>" if with_port else ""
         comp = f"<b>[{e(f.component)}]</b> " if f.component else ""
         rows.append(
-            f"<tr>{port}<td class='n'><a href='{f.nvd_url}'>{e(f.cve_id)}</a></td><td class='n'>{_match(f)}</td>"
+            f"<tr>{port}<td class='n'><a href='{f.nvd_url}'>{e(f.cve_id)}</a>{_GO if f.go_first else ""}</td><td class='n'>{_match(f)}</td>"
             f"<td class='n'>{_impact(f)}</td><td class='n'>{f.cvss_score if f.cvss_score is not None else '—'}</td>"
             f"<td class='n'>{'<span class=kev>KEV</span>' if f.kev else ''}</td>"
             f"<td class='n'>{_exploit(f)}</td><td class='n'>{e(_need(f))}</td></tr>"

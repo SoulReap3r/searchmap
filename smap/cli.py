@@ -208,16 +208,35 @@ def cmd_scan(argv: list[str]) -> int:
     # stage 4 — report
     out = _render(result, policy, a, terminal, reports)
     if a.html is not None:
-        import re as _re
-        first = result.hosts[0].ip if result.hosts else "scan"
-        path = a.html or f"searchmap-{_re.sub(r'[^A-Za-z0-9_.-]', '_', first)}.html"
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(reports.html_report(result))
-        print(f"[+] HTML report: {os.path.abspath(path)}   open it:  xdg-open {path}", file=sys.stderr)
+        _save_html(result, reports, a.html)
     if a.output and out is not None:
         open(a.output, "w").write(out)
         print(f"[+] report written to {a.output}", file=sys.stderr)
     return 0
+
+
+def _save_html(result, reports, path: str = "") -> str:
+    """Write the HTML report as a page and open it in the browser when there
+    is a display to open it on. Returns the path."""
+    import re as _re
+    import shutil
+    import subprocess
+    first = result.hosts[0].ip if result.hosts else "scan"
+    path = path or f"searchmap-{_re.sub(r'[^A-Za-z0-9_.-]', '_', first)}.html"
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(reports.html_report(result))
+    full = os.path.abspath(path)
+    opened = False
+    if os.environ.get("DISPLAY") and shutil.which("xdg-open") and sys.stderr.isatty():
+        try:
+            subprocess.Popen(["xdg-open", full], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            opened = True
+        except OSError:
+            pass
+    print(f"[+] HTML report: {full}" + ("   (opened in your browser)" if opened else f"   open it:  xdg-open {full}"),
+          file=sys.stderr)
+    return full
 
 
 def _render(result, policy, a, terminal, reports):
@@ -228,7 +247,12 @@ def _render(result, policy, a, terminal, reports):
     out = {"json": reports.json_report, "markdown": reports.markdown_report,
            "html": reports.html_report, "atlas": reports.atlas_report}[a.format](result)
     if not a.output:
-        print(out)
+        if a.format == "html" and sys.stdout.isatty():
+            # a page of markup in the terminal helps nobody: save it as a file
+            if a.html is None:
+                _save_html(result, reports)
+        else:
+            print(out)
     return out
 
 
@@ -354,6 +378,8 @@ def cmd_report(argv: list[str]) -> int:
     if a.output:
         open(a.output, "w").write(out)
         print(f"[+] written to {a.output}")
+    elif a.format == "html" and sys.stdout.isatty():
+        _save_html(result, reports)
     else:
         print(out)
     return 0

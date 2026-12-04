@@ -344,3 +344,23 @@ def test_apps_from_response_headers():
                           "Date": "Fri, 04 Dec 2026 10:00:00 GMT"})
     got = {(a["product"], a["version"]) for a in s.apps}
     assert got == {("salt-api", "3000"), ("varnish", "6.0"), ("jenkins", "2.60.3")}
+
+
+def test_go_first_needs_every_condition():
+    from smap.core.models import CveFinding, Confidence, ExploitRef
+    def mk(**kw):
+        f = CveFinding(cve_id="CVE-2000-0009")
+        f.confidence = Confidence.CONFIRMED
+        f.cvss_vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        f.cwe = ["CWE-78"]
+        f.description = "Remote command execution."
+        f.kev = True
+        f.exploits = [ExploitRef(title="x", source="Exploit-DB", edb_id="1")]
+        for k, v in kw.items():
+            setattr(f, k, v)
+        return f
+    assert mk().impact == "RCE" and mk().go_first
+    assert not mk(confidence=Confidence.PROBABLE).go_first
+    assert not mk(cvss_vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H").go_first
+    assert not mk(exploits=[]).go_first
+    assert not mk(kev=False).go_first            # code on disk alone is not proof of use

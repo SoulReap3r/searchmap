@@ -501,7 +501,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         t.add_column("port", style="cyan", no_wrap=True)
         # the id and the match word are what the row is for: they keep their
         # full width and the two free-text columns give way instead
-        t.add_column("CVE", style="bold", no_wrap=True, min_width=16)
+        t.add_column("CVE", style="bold", no_wrap=True, min_width=19)
         t.add_column("match", no_wrap=True, min_width=10)
         t.add_column("impact", no_wrap=True, min_width=11)
         t.add_column("CVSS", justify="right", no_wrap=True, min_width=4)
@@ -509,7 +509,8 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         t.add_column("need", overflow="ellipsis", no_wrap=True, max_width=30)
         for i, f in enumerate(finds[:per_host], 1):
             t.add_row(
-                str(i), str(port_of.get(id(f), "")), f.cve_id,
+                str(i), str(port_of.get(id(f), "")),
+                Text(f.cve_id + " !!", style="bold magenta") if f.go_first else f.cve_id,
                 _conf_label(f),
                 _impact_label(f),
                 Text(f"{f.cvss_score:.1f}" if f.cvss_score is not None else "—",
@@ -518,6 +519,9 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                 _need_col(f, svc_of.get(id(f))),
             )
         c.print(Padding(t, (0, 0, 0, 2)))
+        if any(f.go_first for f in finds[:per_host]):
+            c.print("    [bold magenta]!![/] [magenta]go here first[/]: version confirmed in range, no login needed, "
+                    "gives access, exploit ready.  [dim]Strong, not guaranteed - read the exploit.[/]")
         if len(finds) > per_host:
             c.print(f"    [dim]… +{len(finds)-per_host} more on this host (-v / --format html)[/]")
     if dos_hidden:
@@ -549,6 +553,7 @@ def _key(c: Console, full: bool = False) -> None:
             "[dark_orange3]file read[/] · [yellow]info leak[/] · [yellow]XSS[/] · [dim]DoS[/]")
     c.print("          [dim]? = CWE and vector disagree, read the advisory.  DoS = no shell, off-limits on the exam[/]")
     if not full:
+        c.print("  [bold magenta]!![/]      [magenta]go here first[/]: version confirmed, no login, gives access, proven exploit")
         c.print("  [dim]full key (need, exp, exploit, KEV, ranking): searchmap --help[/]")
         c.print()
         return
