@@ -364,3 +364,14 @@ def test_go_first_needs_every_condition():
     assert not mk(cvss_vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H").go_first
     assert not mk(exploits=[]).go_first
     assert not mk(kev=False).go_first            # code on disk alone is not proof of use
+
+
+def test_nxc_module_verdicts_are_read():
+    from smap.discovery import nxc
+    text = ("SMB         10.9.9.9  445  WIN7  [*] Windows 7 Ultimate 7601 x64 (name:WIN7) (signing:False) (SMBv1:True)\n"
+            "MS17-010    10.9.9.9  445  WIN7  VULNERABLE\n"
+            "MS17-010    10.9.9.9  445  WIN7  Next step: https://www.rapid7.com/db/modules/\n"
+            "ZEROLOGON   10.9.9.8  445  DC01  Attack failed. Target is probably patched.\n"
+            "SMBGHOST    10.9.9.7  445  W10   Potentially vulnerable to SMBGhost (CVE-2020-0796)\n")
+    got = nxc.parse(text)
+    assert set(got) == {"10.9.9.9", "10.9.9.7"} and list(got["10.9.9.9"]) == ["ms17-010"]

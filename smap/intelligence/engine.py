@@ -380,10 +380,13 @@ def _script_findings(svc: Service, *, offline: bool) -> None:
             f = by_id.get(cid) or _lead_finding(cid, "nmap script", offline=offline, evidence="")
             if not f:
                 continue
-            f.confidence = Confidence.CONFIRMED
+            tool = "nxc module" if sid.startswith("nxc-") else "nmap script"
+            likely = bool(re.search(r"State:\s*LIKELY", out))
+            f.confidence = Confidence.PROBABLE if likely else Confidence.CONFIRMED
             f.weak = ""
-            f.component = "nmap script"
-            f.evidence = [f"nmap script {sid} tested this service and reports VULNERABLE"]
+            f.component = tool
+            f.evidence = [f"{tool} {sid} tested this service and reports "
+                          f"{'LIKELY ' if likely else ''}VULNERABLE"]
             f.missing_evidence = []
             if cid not in by_id:
                 by_id[cid] = f

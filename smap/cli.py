@@ -72,6 +72,9 @@ def cmd_scan(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="searchmap", description="scan + map a target")
     p.add_argument("target", nargs="?", help="IP / host / CIDR, or a file of them")
     p.add_argument("--xml", metavar="FILE", help="ingest an existing nmap -oX file")
+    p.add_argument("--nxc", metavar="FILE",
+                   help="saved nxc output from its check modules (-M ms17-010, zerologon, nopac, "
+                        "printnightmare, smbghost): a VULNERABLE verdict becomes a finding")
     p.add_argument("--full", action="store_true", help="scan all 65535 ports (this is the default now)")
     p.add_argument("--top", type=int, metavar="N", help="quick scan: only nmap's top N ports (can miss services)")
     p.add_argument("-p", "--ports", metavar="PORTS", nargs="+",
@@ -151,6 +154,10 @@ def cmd_scan(argv: list[str]) -> int:
         print(f"[i] nmap XML: {xml}", file=sys.stderr)
         sources.append("nmap")
 
+    if a.nxc:
+        from .discovery import nxc as nxc_out
+        got = nxc_out.apply(result.hosts, open(a.nxc, errors="replace").read())
+        print(f"[*] nxc: {got} VULNERABLE verdict(s) read from {a.nxc}", file=sys.stderr)
     services = result.all_services
     print(f"[*] {len(result.hosts)} host(s), {len(services)} open service(s)", file=sys.stderr)
     if not services and not a.xml:
