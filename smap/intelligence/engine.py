@@ -439,7 +439,11 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
         app["known"] = bool(cpe)
         if not cpe:
             continue
-        found, _ = discover_cves(app["product"], app["version"], offline=offline,
+        # A product that numbers releases as whole numbers (Salt 3000, then
+        # 3000.1) reports a bare '3000'. Long bare numbers are otherwise read
+        # as build numbers, so look it up as 3000.0, which is the same release.
+        look = app["version"] + ".0" if re.fullmatch(r"\d{4,}", app["version"] or "") else app["version"]
+        found, _ = discover_cves(app["product"], look, offline=offline,
                                  include_not_applicable=include_not_applicable, resolved=cpe)
         for f in found:
             if f.cve_id not in have:

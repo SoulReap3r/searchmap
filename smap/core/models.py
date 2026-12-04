@@ -9,7 +9,6 @@ from typing import Optional
 
 # Switch for the 2026-12-03 "unverified + KEV + exploit joins the top tier"
 # rule, so tools/eval_corpus.py can measure the ranking with and without it.
-PROMOTE_KEV_LEADS = True
 # Candidates measured by tools/eval_corpus.py (see the table in its docstring):
 EXPLOIT_KIND_WEIGHT = True    # exploit on disk / msf module +4, reference link only +2
 DEMOTE_CONDITIONAL = True     # 'likely' + advisory names a precondition + no usable exploit -> tier 1
@@ -298,9 +297,6 @@ class CveFinding:
                      # a CVE-less Exploit-DB row has no vector: its title says 'remote'
                      or (self.cve_id.startswith("EDB-") and re.search(r"remote|unauth", self.description, re.I)))
                 and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read")):
-            tier = 0
-        if (PROMOTE_KEV_LEADS and tier == 1 and self.confidence == Confidence.POSSIBLE and self.kev
-                and any(e.edb_id or e.is_metasploit for e in self.exploits)):
             tier = 0
         if self.is_dos:
             tier = max(tier, 3)

@@ -415,6 +415,9 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
         c.print(f"    [green]→ top exploit[/] EDB-{e.edb_id}  {e.title[:52]}  [dim]searchsploit -x {e.edb_id}[/]")
 
 
+_CONF_RANK = {"CONFIRMED": 0, "PROBABLE": 1, "POSSIBLE": 2, "UNKNOWN": 3}
+
+
 def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool = False) -> None:
     c.print("\n\n")
     title = "ATTACK SURFACE — start here (ranked per host)"
@@ -461,7 +464,12 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         for f in finds:
             if f.cve_id in first:
                 keep = first[f.cve_id]
-                port_of[id(keep)] = f"{port_of[id(keep)]},{port_of[id(f)]}"
+                ports = f"{port_of[id(keep)]},{port_of[id(f)]}"
+                # one port may know the version and the other not (a header
+                # on 8000, a bare port lead on 4506): show the stronger match
+                if _CONF_RANK.get(f.confidence.name, 9) < _CONF_RANK.get(keep.confidence.name, 9):
+                    merged[merged.index(keep)] = first[f.cve_id] = keep = f
+                port_of[id(keep)] = ports
                 continue
             first[f.cve_id] = f
             merged.append(f)
@@ -491,12 +499,14 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         t = Table(box=_DOT_HEAD, padding=(0, 1), expand=False, show_edge=False, pad_edge=False)
         t.add_column("#", justify="right", style="dim", no_wrap=True)
         t.add_column("port", style="cyan", no_wrap=True)
-        t.add_column("CVE", style="bold", no_wrap=True)
-        t.add_column("match", no_wrap=True)
-        t.add_column("impact", no_wrap=True)
-        t.add_column("CVSS", justify="right", no_wrap=True)
-        t.add_column("exploit", style="green", no_wrap=True)
-        t.add_column("need", overflow="ellipsis", no_wrap=True)
+        # the id and the match word are what the row is for: they keep their
+        # full width and the two free-text columns give way instead
+        t.add_column("CVE", style="bold", no_wrap=True, min_width=16)
+        t.add_column("match", no_wrap=True, min_width=10)
+        t.add_column("impact", no_wrap=True, min_width=11)
+        t.add_column("CVSS", justify="right", no_wrap=True, min_width=4)
+        t.add_column("exploit", style="green", no_wrap=True, overflow="ellipsis", max_width=46)
+        t.add_column("need", overflow="ellipsis", no_wrap=True, max_width=30)
         for i, f in enumerate(finds[:per_host], 1):
             t.add_row(
                 str(i), str(port_of.get(id(f), "")), f.cve_id,
