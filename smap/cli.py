@@ -5,6 +5,11 @@
     searchmap <target> --deep-enum     + credentialed enum suggestions
     searchmap <target> --profile lab   enable lab-only engines
     searchmap --xml scan.xml           ingest an existing nmap -oX
+    searchmap <target> -p 80 8000      scan only these ports (target goes before -p)
+    searchmap --xml scan.xml --html    also save searchmap-<target>.html and open it
+    searchmap --xml scan.xml --nxc nxc.txt          add saved nxc check-module verdicts as findings
+    searchmap --xml scan.xml --set 4506='SaltStack Salt 3000.1'   you know what the port runs: re-check as that
+    searchmap --xml scan.xml --app 80='Mezzanine 4.2.0'           add an app you know runs on the port
     searchmap cve CVE-2021-41773       look up one CVE
     searchmap research "Apache 2.4.49" ad-hoc product research
     searchmap doctor                   dependency / connectivity / policy check
