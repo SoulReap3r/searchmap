@@ -130,6 +130,38 @@ def from_extrainfo(svc: Service) -> None:
                      "client": False, "described": True})
 
 
+# Headers whose 'name/version' tokens are not an application behind the port:
+# the server's own banner (read elsewhere), the language runtime, plumbing.
+_HDR_SKIP = {"server", "x-powered-by", "x-aspnet-version", "x-aspnetmvc-version", "content-type", "accept",
+             "user-agent", "date", "etag", "last-modified", "set-cookie", "location", "link", "alt-svc",
+             "content-security-policy", "strict-transport-security", "upgrade"}
+_HDR_TOKEN = re.compile(r"(?<![\w/])([A-Za-z][A-Za-z0-9_.+-]{1,30})/v?(\d[\w.-]{0,20})")
+_HDR_NOT_APPS = {"http", "https", "h2", "h3", "spdy", "text", "application", "mozilla"}
+
+
+def from_headers(svc: Service, headers: dict) -> None:
+    """Applications named in response headers other than Server. A proxy in
+    front of an app often says what it forwards to ('X-Upstream:
+    salt-api/3000-1', 'X-Jenkins: 2.60', 'Via: 1.1 varnish/6.0'), and a
+    'name/version' token in a header is the app stating its own version -
+    the same thing `curl -v` shows by eye."""
+    for key, val in (headers or {}).items():
+        k = str(key).lower()
+        if k in _HDR_SKIP:
+            continue
+        found = False
+        for name, ver in _HDR_TOKEN.findall(str(val)):
+            if name.lower() in _HDR_NOT_APPS:
+                continue
+            ver = re.sub(r"-\d+$", "", ver.rstrip(".-"))       # '3000-1' is 3000, package revision 1
+            add_app(svc, name, ver, f"header {key}")
+            found = True
+        # 'X-Jenkins: 2.60.3': the header NAME is the product, the value its version
+        m = re.fullmatch(r"x-([a-z][a-z0-9]{2,20})(?:-version)?", k)
+        if not found and m and re.fullmatch(r"v?\d+(?:\.\d+)+[\w.-]*", str(val).strip()):
+            add_app(svc, m.group(1), str(val).strip().lstrip("v"), f"header {key}")
+
+
 def available() -> bool:
     return shutil.which("whatweb") is not None
 

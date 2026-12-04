@@ -333,3 +333,14 @@ def test_nse_vuln_script_regex_needs_a_vulnerable_state():
     from smap.intelligence.engine import _NSE_VULN
     assert _NSE_VULN.search("  VULNERABLE:\n  SMBv2 exploit\n    State: VULNERABLE")
     assert not _NSE_VULN.search("vulners:\n  cpe:/a:openbsd:openssh:7.4:\n    CVE-2023-38408 9.8")
+
+
+def test_apps_from_response_headers():
+    from smap.core.models import Service
+    from smap.fingerprint import apps
+    s = Service(8000, "tcp", "http", product="nginx", version="1.16.1")
+    apps.from_headers(s, {"Server": "nginx/1.16.1", "X-Upstream": "salt-api/3000-1", "Content-Type": "application/json",
+                          "X-Powered-By": "PHP/5.4.16", "Via": "1.1 varnish/6.0", "X-Jenkins": "2.60.3",
+                          "Date": "Fri, 04 Dec 2026 10:00:00 GMT"})
+    got = {(a["product"], a["version"]) for a in s.apps}
+    assert got == {("salt-api", "3000"), ("varnish", "6.0"), ("jenkins", "2.60.3")}

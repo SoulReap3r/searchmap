@@ -195,7 +195,16 @@ def resolve_app_cpe(name: str, version: str = "", *, offline: bool = False) -> O
     if head and head != name.strip() and len(head) >= 4:
         return (_resolve_app_exact(name, version, offline=offline)
                 or _resolve_app_exact(head, version, offline=offline))
-    return _resolve_app_exact(name, version, offline=offline)
+    hit = _resolve_app_exact(name, version, offline=offline)
+    if hit:
+        return hit
+    # 'salt-api', 'gitlab-workhorse', 'foo-server': a component names itself
+    # after the product. Try the product part when the full name is unknown.
+    base = re.sub(r"[-_ ](api|server|web|webui|ui|admin|http|httpd|daemon|workhorse|proxy|gateway)$", "",
+                  name.strip(), flags=re.I)
+    if base != name.strip() and len(base) >= 4:
+        return _resolve_app_exact(base, version, offline=offline)
+    return None
 
 
 def _resolve_app_exact(name: str, version: str = "", *, offline: bool = False) -> Optional[CPE]:

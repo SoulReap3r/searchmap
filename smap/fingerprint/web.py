@@ -154,6 +154,7 @@ def fingerprint(svc: Service) -> None:
     # applications behind the server software: our own signatures, the page
     # title, then whatweb. Each becomes a candidate with its own CVE lookup.
     from . import apps
+    apps.from_headers(svc, hdrs)
     for prod_, ver_ in matched:
         apps.add_app(svc, prod_, ver_, "signature")
     for n, v in apps.title_candidates(title):
