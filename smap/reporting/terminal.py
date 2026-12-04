@@ -522,6 +522,12 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         if any(f.go_first for f in finds[:per_host]):
             c.print("    [bold magenta]!![/] [magenta]go here first[/]: version confirmed in range, no login needed, "
                     "gives access, exploit ready.  [dim]Strong, not guaranteed - read the exploit.[/]")
+        if not any(e.edb_id or e.is_metasploit for f in finds[:per_host] for e in f.exploits):
+            # version matches with nothing to run: on the corpus this is
+            # mostly a box whose way in is not a CVE at all
+            c.print("    [bold yellow]no ready exploit for any of these[/] (no Exploit-DB file, no Metasploit module). "
+                    "A CVE is probably not the way in here:")
+            c.print("    [yellow]work misconfiguration and credentials next[/] - the NEXT STEPS under each port.")
         if len(finds) > per_host:
             c.print(f"    [dim]… +{len(finds)-per_host} more on this host (-v / --format html)[/]")
     if dos_hidden:
