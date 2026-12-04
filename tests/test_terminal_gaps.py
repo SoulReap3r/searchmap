@@ -176,7 +176,7 @@ def test_pairings_fix_transport_and_component_banners():
         apply_pairings(s)
     assert (ajp.product, ajp.version) == ("Apache Tomcat", "")
     assert (webmin.product, webmin.version) == ("Webmin", "1.890")
-    assert other.product == "ZeroMQ ZMTP"
+    assert (other.product, other.version) == ("ZeroMQ", "")     # protocol version dropped on any port
     set_ = Service(4506, "tcp", "zmtp", product="Custom Thing", version="1.0")
     set_.cpe_source = "operator --set"
     apply_pairings(set_)

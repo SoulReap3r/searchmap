@@ -153,6 +153,7 @@ def cmd_scan(argv: list[str]) -> int:
     from .fingerprint import apps as _apps
     for s_ in services:
         _apps.from_nmap_scripts(s_)
+        _apps.from_extrainfo(s_)
     for ov in a.apps:
         port, _, what = ov.partition("=")
         toks = what.split()

@@ -146,7 +146,7 @@ def _range_text(crit: CPE, b: dict) -> str:
     return " and ".join(parts) if parts else "all versions (no bound)"
 
 
-def assess(cve_raw: dict, detected: CPE, build_label: str = "") -> Optional[CveFinding]:
+def assess(cve_raw: dict, detected: CPE, build_label: str = "", any_vendor: bool = False) -> Optional[CveFinding]:
     """Return a CveFinding, or None if the CVE never references our product as a
     vulnerable component.
 
@@ -169,7 +169,11 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "") -> Optional[CveF
             continue
         if not m.get("vulnerable", False):
             continue
-        if crit.same_product(detected):
+        # NVD files one product under several vendors over time (icecast:
+        # icecast / xiph:icecast, webmin / gentoo:webmin, three for nginx).
+        # A distinctive product name is the same software whoever the vendor.
+        if crit.same_product(detected) or (any_vendor and crit.part == detected.part
+                                           and crit.product == detected.product):
             _learn_build_convention(crit)                   # RANKING CHANGE 2026-11-29
             our.append((m, crit, op))
             if op == "AND" or len(node.get("cpeMatch", [])) > 1:

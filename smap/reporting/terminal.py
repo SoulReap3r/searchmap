@@ -278,8 +278,8 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
         c.print(f"    [bold green]VALID[/]     [green]{' · '.join(svc.creds_tested[:4])}[/]")
 
     if svc.port_leads:
-        _label(c, "PORT LEAD", f"[yellow]product not identified[/] [dim]· exploits that target port {svc.port} "
-                                 f"by default (Metasploit index, lookup only)[/]")
+        _label(c, "PORT LEAD", f"[yellow]exploits that target port {svc.port} by default[/] "
+                                 f"[dim]· from the port number, not the banner (Metasploit index, lookup only)[/]")
         for m in svc.port_leads[:5]:
             c.print(f"    [green]{m['module']}[/]")
             c.print(f"      [dim]{m['name']} · {' '.join(m['cves'][:3])}[/]")
@@ -440,6 +440,8 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                 if lead_only and not (f.kev or any(e.edb_id or e.is_metasploit for e in f.exploits)):
                     continue
                 if f.confidence == Confidence.NOT_APPLICABLE:
+                    continue
+                if not verbose and f.weak:      # no version bound in NVD: not a lead
                     continue
                 if not verbose and not _hi_sev(f):
                     continue

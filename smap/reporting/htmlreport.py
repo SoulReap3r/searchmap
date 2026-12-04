@@ -152,7 +152,7 @@ def html_report(result: ScanResult) -> str:
         for s in h.services:
             lead_only = s.confidence != "HIGH"
             for f in s.findings:
-                if f.confidence == Confidence.NOT_APPLICABLE or not _hi(f) or f.is_dos:
+                if f.confidence == Confidence.NOT_APPLICABLE or not _hi(f) or f.is_dos or f.weak:
                     continue
                 if lead_only and not (f.kev or any(x.edb_id or x.is_metasploit for x in f.exploits)):
                     continue

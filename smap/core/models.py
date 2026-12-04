@@ -76,7 +76,9 @@ _CWE_IMPACT = [
       "CWE-190", "CWE-191", "CWE-476", "CWE-824", "CWE-908"}, "memory"),
 ]
 _DESC_IMPACT = [
-    (r"remote code execution|execute arbitrary (?:code|commands?)|command injection|arbitrary command", "RCE"),
+    (r"remote code execution|remote command execution|execute arbitrary (?:code|commands?)|"
+     r"command injection|command execution|arbitrary command|\(rce\)", "RCE"),
+    (r"buffer overflow|stack overflow|heap overflow|\bseh\b|remote overflow", "RCE?"),
     (r"authentication bypass|bypass authentication|without authentication|"
      r"bypass access control|access control bypass|improper access control", "auth bypass"),
     (r"sql injection", "SQLi"),
@@ -192,6 +194,8 @@ class CveFinding:
 
     @property
     def nvd_url(self) -> str:
+        if self.cve_id.startswith("EDB-"):          # an exploit with no CVE id
+            return f"https://www.exploit-db.com/exploits/{self.cve_id[4:]}"
         return f"https://nvd.nist.gov/vuln/detail/{self.cve_id}"
 
     @property
@@ -289,7 +293,10 @@ class CveFinding:
         # foothold - unauthenticated, network, access impact, exploit on disk
         # or a module - is top tier even when the version could not be read.
         if (PROMOTE_EXPLOIT_LEADS and tier == 1 and self.confidence == Confidence.POSSIBLE
-                and not self.weak and usable and "AV:N" in v and ("PR:N" in v or "Au:N" in v)
+                and not self.weak and usable
+                and (("AV:N" in v and ("PR:N" in v or "Au:N" in v))
+                     # a CVE-less Exploit-DB row has no vector: its title says 'remote'
+                     or (self.cve_id.startswith("EDB-") and re.search(r"remote|unauth", self.description, re.I)))
                 and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read")):
             tier = 0
         if (PROMOTE_KEV_LEADS and tier == 1 and self.confidence == Confidence.POSSIBLE and self.kev

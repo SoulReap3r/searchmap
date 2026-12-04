@@ -40,6 +40,16 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
     build_label = version.strip() if (version and not match_version) else ""
 
     raw = nvd.fetch_cves(cpe, offline=offline)
+    # The same product under ANY vendor: NVD accepts a wildcard vendor in the
+    # match string, which covers vendor renames without a table of them. Only
+    # for a distinctive product name - 'server' or 'manager' under every
+    # vendor would be other people's software.
+    any_vendor = len(cpe.product) >= 5 and cpe.product not in _GENERIC_PRODUCT_NAMES
+    if any_vendor:
+        from ..core.cpe import CPE as _CPE
+        ids = {c.get("id") for c in raw}
+        raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, cpe.version), offline=offline)
+                     if c.get("id") not in ids]
     # NVD's version match is exact: a CVE pinned to the release line "6.6"
     # is not returned for 6.6.1. Ask again for the line and merge.
     parts = match_version.split(".")
@@ -51,13 +61,19 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
         extra.append(m.group(1))                               # 1.3.3c -> 1.3.3 (+ update c)
     if match_version and re.search(r"\.\d+$", match_version):
         extra.append(match_version + ".0")                     # 10.3.6.0 -> 10.3.6.0.0
+    if re.search(r"(\.0)+$", match_version) and match_version.count(".") >= 2:
+        extra.append(re.sub(r"(\.0)+$", "", match_version))    # 11.2.0.2.0 -> 11.2.0.2
     for v in dict.fromkeys(extra):
         seen_ids = {c.get("id") for c in raw}
         raw = raw + [c for c in nvd.fetch_cves(cpe.with_version(v), offline=offline)
                      if c.get("id") not in seen_ids]
+        if any_vendor:
+            seen_ids = {c.get("id") for c in raw}
+            raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, v), offline=offline)
+                         if c.get("id") not in seen_ids]
     findings: list[CveFinding] = []
     for cve in raw:
-        f = assess(cve, cpe, build_label=build_label)
+        f = assess(cve, cpe, build_label=build_label, any_vendor=any_vendor)
         if f is None:
             continue
         if f.confidence == Confidence.NOT_APPLICABLE and not include_not_applicable:
@@ -143,6 +159,10 @@ _PAIRINGS = [
     (None, r"activemq openwire", "Apache ActiveMQ", True,
      "OpenWire is ActiveMQ's wire protocol; the broker version is the one that matters"),
     ({2181}, r"zookeeper", "Apache ZooKeeper", True, ""),
+    (None, r"zeromq zmtp|\bzmtp\b", "ZeroMQ", False,
+     "ZMTP 2.0 is the wire-protocol version, not the ZeroMQ library's and not the application's"),
+    (None, r"oracle tns listener", "Oracle Database Server", True,
+     "the TNS listener is the network front of Oracle Database and carries its version"),
     (None, r"werkzeug", "Werkzeug", True,
      "Werkzeug is the Flask dev server - check /console for the debugger"),
 ]
@@ -165,6 +185,16 @@ def apply_pairings(svc: Service) -> None:
             svc.cpe_source = "port/banner pairing"
             svc.notes.insert(0, f"read as {product} (nmap said: {was}). {note}".strip())
             return
+
+
+_GENERIC_PRODUCT_NAMES = {
+    "server", "client", "manager", "agent", "proxy", "gateway", "portal", "console", "framework",
+    "library", "toolkit", "viewer", "player", "reader", "editor", "browser", "office", "database",
+    "application", "platform", "service", "services", "system", "connector", "monitor", "firewall",
+    "router", "switch", "camera", "printer", "firmware", "kernel", "linux", "windows", "plugin",
+    "module", "extension", "driver", "utility", "utilities", "tools", "suite", "enterprise", "http_server",
+    "ftp_server", "web_server", "mail_server", "file_server", "http_file_server",
+}
 
 
 def share_versions(services: list) -> None:
@@ -225,18 +255,41 @@ def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
     if not (svc.product and ver and exploitdb.available()):
         return
     line = ".".join(ver.split(".")[:2])
-    hits = []
-    for q in nvd._query_variants(svc.product):
-        hits = [e for e in exploitdb.by_query(f"{q} {ver}") or exploitdb.by_query(f"{q} {line}")
-                if line in e.title]
-        if hits:
-            break
+    had_findings = bool(svc.findings)
+    hits = [e for e in svc.exploits if line in e.title]
+    if not hits:
+        for q in nvd._query_variants(svc.product):
+            hits = [e for e in exploitdb.by_query(f"{q} {ver}") or exploitdb.by_query(f"{q} {line}")
+                    if line in e.title]
+            if hits:
+                break
     if not hits:
         return
     have = {e.edb_id for e in svc.exploits}
     svc.exploits = svc.exploits + [e for e in hits if e.edb_id not in have][:8]
     seen = {f.cve_id for f in svc.findings}
+    known_edb = {e.edb_id for f in svc.findings for e in f.exploits}
+    n_plain = 0
     for e in hits:
+        if not e.cves:
+            # An exploit with no CVE number is still an exploit (Apache James
+            # 2.3.2 RCE, most Windows buffer overflows on Exploit-DB). It gets
+            # a row of its own, keyed by its EDB id.
+            if (e.edb_id in known_edb or n_plain >= 3
+                    or re.search(r"denial of service|\bdos\b|\(poc\)|cross[- ]site", e.title, re.I)):
+                continue
+            n_plain += 1
+            f = CveFinding(cve_id=f"EDB-{e.edb_id}")
+            f.description = e.title
+            f.confidence = Confidence.POSSIBLE
+            f.component = "exploit title"
+            f.evidence = [f"Exploit-DB entry names this product and version {line}; it has no CVE id"]
+            f.missing_evidence = ["read the exploit: confirm it targets this exact version and service"]
+            f.exploits = [e]
+            svc.findings.append(f)
+            continue
+        if had_findings:
+            continue                      # CVE-bearing leads only when NVD matching found nothing
         for cid in e.cves:
             if cid in seen or len(seen) >= MAX_LEAD_CVES:
                 continue
@@ -259,10 +312,11 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
     if not mods:
         return
     svc.port_leads = mods
+    have = {f.cve_id for f in svc.findings}
     seen: set[str] = set()
     for m in mods:
         for cid in m["cves"]:
-            if cid in seen or len(seen) >= MAX_LEAD_CVES:
+            if cid in seen or cid in have or len(seen) >= MAX_LEAD_CVES:
                 continue
             seen.add(cid)
             f = _lead_finding(cid, "port lead", offline=offline, evidence=(
@@ -282,7 +336,17 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
     candidate NVD does not know by that exact name is kept as 'seen' only."""
     have = {f.cve_id for f in svc.findings}
     for app in [a for a in svc.apps if not a.get("client")][:MAX_APPS]:
-        cpe = nvd.resolve_app_cpe(app["product"], offline=offline)
+        if app.get("described"):
+            # free-text product from extrainfo: looser match, and the banner's
+            # version is this application's when the banner product itself
+            # led nowhere (an embedded server such as Indy)
+            cpe = nvd.resolve_described(app["product"], offline=offline)
+            if cpe and not app["version"] and not svc.findings:
+                app["version"] = svc.version
+            if cpe:
+                app["product"] = cpe.product.replace("_", " ")
+        else:
+            cpe = nvd.resolve_app_cpe(app["product"], offline=offline)
         app["known"] = bool(cpe)
         if not cpe:
             continue
@@ -333,7 +397,10 @@ def enrich_service(svc: Service, *, offline: bool = False,
         svc.resolved_cpe = cpe.to_string()
         svc.cpe_source = svc.cpe_source if svc.cpe_source in ("operator --set", "port/banner pairing") else "alias/NVD"
     _enrich_apps(svc, offline=offline, include_not_applicable=include_not_applicable)
-    if not cpe and not svc.findings:
+    # Leads from the port's default exploits are added unless the product was
+    # matched with certainty; a transport banner (ZeroMQ) resolves to the
+    # library and would otherwise hide what actually listens there.
+    if not any(f.confidence == Confidence.CONFIRMED for f in svc.findings):
         _port_leads(svc, offline=offline)
     # product-level exploit sweep (not every exploit carries a CVE). Pin to the
     # version only when it's a real version; for a build number, search the
@@ -355,5 +422,4 @@ def enrich_service(svc: Service, *, offline: bool = False,
                     break
         exs.sort(key=lambda e: (0 if hot.search(e.title) else 1, 0 if e.is_metasploit else 1))
         svc.exploits = exs[:10]
-    if not svc.findings:
-        _exploit_title_leads(svc, offline=offline)
+    _exploit_title_leads(svc, offline=offline)

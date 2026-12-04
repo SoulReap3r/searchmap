@@ -74,7 +74,21 @@ def _query_variants(product: str) -> list[str]:
     camel = normalize_product(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", product or ""))
     out.append(camel)
     out.append(" ".join(_BANNER_WORDS.sub(" ", camel).split()))
+    # Descriptive tails ("Icecast streaming media server") and names NVD
+    # writes as one word ("Sync Breeze" -> syncbreeze): try the leading words,
+    # then the first two joined. A lone leading word must be distinctive.
+    words = stripped.split()
+    for n in range(len(words) - 1, 0, -1):
+        if n == 1 and (len(words[0]) < 4 or words[0] in _VENDOR_WORDS):
+            break
+        out.append(" ".join(words[:n]))
+    if len(words) >= 2 and words[0] not in _VENDOR_WORDS:
+        out.append(words[0] + words[1])
     return [q for q in dict.fromkeys(out) if q and len(q) >= 3]
+
+
+_VENDOR_WORDS = {"microsoft", "apache", "oracle", "ibm", "cisco", "google", "adobe", "hp", "sun", "gnu",
+                 "open", "linux", "windows", "the", "simple", "easy", "free", "web", "http", "ftp"}
 
 
 def _dictionary_candidates(norm: str, *, offline: bool) -> list[CPE]:
@@ -140,6 +154,34 @@ def resolve_candidates(product: str, version: str = "", *, offline: bool = False
         if out:
             break
     return out
+
+
+def resolve_described(text: str, *, offline: bool = False) -> Optional[CPE]:
+    """A product named in free text (nmap's extrainfo: 'Paessler PRTG
+    bandwidth monitor'). Looser than resolve_app_cpe, so it needs more
+    proof: at least two words of the text must appear in the CPE's vendor
+    and product together."""
+    words = normalize_product(text).split()
+    for n in range(min(len(words), 4), 1, -1):
+        q = " ".join(words[:n])
+        cached = cache.get("cperesolve100", q, CPE_TTL, offline=offline)
+        _dictionary_candidates(q, offline=offline) if cached is None else None
+        cached = cache.get("cperesolve100", q, CPE_TTL, offline=offline) or []
+        best = None
+        for name in cached:
+            try:
+                c = CPE.parse(name + ":*:*:*:*:*:*:*:*") if name.count(":") < 12 else CPE.parse(name)
+            except ValueError:
+                continue
+            if c.part != "a":
+                continue
+            toks = set((c.vendor + " " + c.product).replace("_", " ").replace("-", " ").split())
+            ov = len(set(words) & toks)
+            if ov >= 2 and (best is None or (ov, -len(toks)) > best[0]):
+                best = ((ov, -len(toks)), c)
+        if best:
+            return CPE(best[1].part, best[1].vendor, best[1].product, "*")
+    return None
 
 
 def resolve_app_cpe(name: str, version: str = "", *, offline: bool = False) -> Optional[CPE]:

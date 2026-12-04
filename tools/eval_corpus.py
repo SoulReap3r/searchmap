@@ -69,7 +69,7 @@ BOXES = [
     ("B2 rejetto HFS 2.3", ["CVE-2014-6287"],
      [S(80, "http", "HttpFileServer httpd", "2.3"), S(135, "msrpc", "Microsoft Windows RPC"),
       S(445, "microsoft-ds", "")]),
-    ("B2 apache james 2.3.2", ["CVE-2015-7611"],
+    ("B2 apache james 2.3.2", ["CVE-2015-7611", "EDB-35513"],
      [S(22, "ssh", "OpenSSH", "7.4p1"), S(25, "smtp", "JAMES smtpd", "2.3.2"),
       S(110, "pop3", "JAMES pop3d", "2.3.2"), S(4555, "james-admin", "JAMES Remote Admin", "2.3.2")]),
     ("B2 webmin 1.920 (MiniServ banner)", ["CVE-2019-15107"],
@@ -96,6 +96,37 @@ BOXES = [
      [S(22, "ssh", "OpenSSH", "8.2p1"), S(6379, "redis", "Redis key-value store", "5.0.7")]),
     ("B2 CONTROL current ftp + ssh", None,
      [S(21, "ftp", "vsftpd", "3.0.3"), S(22, "ssh", "OpenSSH", "8.2p1")]),
+    # ---- batch 3 (2026-12-04): unseen again. First run made with no code change.
+    ("B3 glassfish 4.1 traversal", ["CVE-2017-1000028"],
+     [S(22, "ssh", "OpenSSH", "7.4"), S(4848, "http", "Oracle GlassFish", "4.1"), S(8080, "http", "Oracle GlassFish", "4.1")]),
+    ("B3 samba 4.5.9 sambacry", ["CVE-2017-7494"],
+     [S(22, "ssh", "OpenSSH", "7.4p1"), S(139, "netbios-ssn", "Samba smbd", "4.5.9"), S(445, "netbios-ssn", "Samba smbd", "4.5.9")]),
+    ("B3 icecast 2.0.1 header overflow", ["CVE-2004-1561"],
+     [S(135, "msrpc", "Microsoft Windows RPC"), S(3389, "ms-wbt-server", "Microsoft Terminal Service"),
+      S(8000, "http", "Icecast streaming media server", "2.0.1")]),
+    ("B3 sync breeze 10.0.28", ["CVE-2017-14980", "EDB-42928", "EDB-42341"],   # same overflow, EDB rows carry no CVE
+     [S(80, "http", "Sync Breeze Enterprise", "10.0.28"), S(135, "msrpc", "Microsoft Windows RPC"), S(445, "microsoft-ds", "")]),
+    ("B3 easy file sharing web server 7.2", ["CVE-2018-9059", "CVE-2014-3791"],
+     [S(80, "http", "Easy File Sharing Web Server httpd", "7.2"), S(135, "msrpc", "Microsoft Windows RPC")]),
+    ("B3 badblue 2.7", ["CVE-2007-6377"],
+     [S(80, "http", "BadBlue httpd", "2.7"), S(135, "msrpc", "Microsoft Windows RPC"), S(445, "microsoft-ds", "")]),
+    ("B3 oracle tns listener 11.2.0.2.0", ["CVE-2012-1675"],
+     [S(22, "ssh", "OpenSSH", "5.3"), S(1521, "oracle-tns", "Oracle TNS listener", "11.2.0.2.0")]),
+    ("B3 PRTG behind an Indy banner (product in extrainfo)", ["CVE-2018-9276"],
+     [S(80, "http", "Indy httpd", "18.1.37.13946", extrainfo="Paessler PRTG bandwidth monitor"),
+      S(135, "msrpc", "Microsoft Windows RPC"), S(445, "microsoft-ds", "")]),
+    ("B3 webmin 1.580 (authenticated RCE)", ["CVE-2012-2982"],
+     [S(22, "ssh", "OpenSSH", "5.9p1"), S(80, "http", "Apache httpd", "2.2.22"), S(10000, "http", "MiniServ", "1.580")]),
+    ("B3 proftpd 1.3.3a telnet IAC", ["CVE-2010-4221"],
+     [S(21, "ftp", "ProFTPD", "1.3.3a"), S(22, "ssh", "OpenSSH", "5.5p1"), S(80, "http", "Apache httpd", "2.2.16")]),
+    ("B3 exim 4.69 heap overflow", ["CVE-2010-4344", "CVE-2010-4345"],
+     [S(22, "ssh", "OpenSSH", "5.5p1"), S(25, "smtp", "Exim smtpd", "4.69")]),
+    ("B3 libssh 0.8.1 auth bypass", ["CVE-2018-10933"],
+     [S(22, "ssh", "libssh", "0.8.1"), S(80, "http", "nginx", "1.14.0")]),
+    ("B3 CONTROL iis 7.5 + mssql", None,
+     [S(80, "http", "Microsoft IIS httpd", "7.5"), S(1433, "ms-sql-s", "Microsoft SQL Server 2012", "11.00.2100")]),
+    ("B3 CONTROL current nginx + ssh", None,
+     [S(22, "ssh", "OpenSSH", "8.4p1"), S(80, "http", "nginx", "1.18.0")]),
     # ---- no CVE foothold: what gets promoted when nothing should be?
     ("CONTROL modern linux web", None,
      [S(22, "ssh", "OpenSSH", "8.9p1"), S(80, "http", "Apache httpd", "2.4.52"), S(3306, "mysql", "MySQL", "8.0.30")]),
@@ -116,7 +147,7 @@ def attack_surface(services):
     for s in services:
         lead_only = s.confidence != "HIGH"
         for f in s.findings:
-            if f.confidence == Confidence.NOT_APPLICABLE or not hi(f) or f.is_dos:
+            if f.confidence == Confidence.NOT_APPLICABLE or not hi(f) or f.is_dos or f.weak:
                 continue
             if lead_only and not (f.kev or any(e.edb_id or e.is_metasploit for e in f.exploits)):
                 continue
@@ -146,9 +177,11 @@ def main():
         services = []
         for d in svcs:
             scripts = d.pop("scripts", {})
-            s = Service(d["port"], "tcp", d["name"], product=d["product"], version=d["version"], host_ip="10.9.9.9")
+            s = Service(d["port"], "tcp", d["name"], product=d["product"], version=d["version"],
+                        extrainfo=d.pop("extrainfo", ""), host_ip="10.9.9.9")
             s.scripts = scripts
             apps.from_nmap_scripts(s)
+            apps.from_extrainfo(s)
             services.append(s)
         engine.share_versions(services)
         for s in services:
@@ -178,8 +211,9 @@ def main():
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith("B2")),
-                        ("batch 2 (added after)", lambda n: n.startswith("B2"))):
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3"))),
+                        ("batch 2 (added after)", lambda n: n.startswith("B2")),
+                        ("batch 3 (added last)", lambda n: n.startswith("B3"))):
         scored = [r for r in rows if r[1] and pick(r[0])]
         if not scored:
             continue

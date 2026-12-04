@@ -113,6 +113,23 @@ def from_nmap_scripts(svc: Service) -> None:
             add_app(svc, name, ver, "nmap http-title")
 
 
+_EXTRA_NOISE = re.compile(
+    r"^(protocol|ubuntu|debian|centos|red hat|fedora|freebsd|win(32|64)|unix|workgroup|\(|access denied|"
+    r"unauthorized|ssl|tls|rpc #|status \d|allowed|open|closed)|^[\d. ;:()-]*$", re.I)
+
+
+def from_extrainfo(svc: Service) -> None:
+    """nmap sometimes names the real application in extrainfo while the
+    product field holds an embedded server: 'Indy httpd 18.1.37 (Paessler
+    PRTG bandwidth monitor)'. Record it; the engine checks it against NVD
+    and, when it holds, gives it the banner's version."""
+    extra = (svc.extrainfo or "").strip()
+    if len(extra) < 6 or _EXTRA_NOISE.search(extra) or len(extra.split()) < 2:
+        return
+    svc.apps.append({"product": extra, "version": "", "source": "nmap extrainfo",
+                     "client": False, "described": True})
+
+
 def available() -> bool:
     return shutil.which("whatweb") is not None
 
