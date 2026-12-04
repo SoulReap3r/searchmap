@@ -15,6 +15,7 @@
 from __future__ import annotations
 import argparse
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -73,7 +74,8 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("--xml", metavar="FILE", help="ingest an existing nmap -oX file")
     p.add_argument("--full", action="store_true", help="scan all 65535 ports (this is the default now)")
     p.add_argument("--top", type=int, metavar="N", help="quick scan: only nmap's top N ports (can miss services)")
-    p.add_argument("-p", "--ports", metavar="PORTS", help="scan only these ports (e.g. 8443 or 80,443)")
+    p.add_argument("-p", "--ports", metavar="PORTS", nargs="+",
+                   help="scan only these ports: 8443, 80,443 or 80 443 (put the target before -p)")
     p.add_argument("--cve", action="store_true", help="add nmap vuln/vulners NSE")
     p.add_argument("--deep-enum", action="store_true", help="include credentialed enum steps")
     p.add_argument("--no-fp", action="store_true", help="skip active web fingerprinting")
@@ -98,6 +100,9 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("-w", "--workers", type=int, default=8)
     p.add_argument("--no-color", action="store_true")
     a = p.parse_args(argv)
+    # 'searchmap -p 80 443 10.1.1.1': the last word is the target, not a port
+    if a.ports and not a.target and not a.xml and not re.fullmatch(r"[\d,\-TU:]+", a.ports[-1]):
+        a.target = a.ports.pop()
     if not a.target and not a.xml:
         p.error("a target or --xml is required")
 
@@ -117,7 +122,7 @@ def cmd_scan(argv: list[str]) -> int:
         result.hosts = nmap.ingest(a.xml)
         sources.append("nmap-xml")
     else:
-        ports = a.ports
+        ports = ",".join(x.strip(",") for x in a.ports if x.strip(",")) if a.ports else None
         targets = [a.target]
         if os.path.isfile(a.target):
             targets = [l.strip() for l in open(a.target) if l.strip() and not l.startswith("#")]
@@ -148,6 +153,10 @@ def cmd_scan(argv: list[str]) -> int:
 
     services = result.all_services
     print(f"[*] {len(result.hosts)} host(s), {len(services)} open service(s)", file=sys.stderr)
+    if not services and not a.xml:
+        asked = f"port {ports}" if ports else "any port"
+        print(f"[!] nothing open on {asked}. Check the port numbers, then the target: nmap reports a host as "
+              f"down when it ignores ping, so try  nmap -Pn -p {ports or '-'} {a.target}", file=sys.stderr)
 
     # stage 1b — evidence nmap already collected (-sC): page title, generator
     from .fingerprint import apps as _apps

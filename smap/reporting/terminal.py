@@ -379,13 +379,13 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     # give the description room)
     t = Table(box=_DOT_HEAD, padding=(0, 1), expand=False, show_edge=False, pad_edge=False)
     # fixed columns keep their width; only the description gives way
-    t.add_column("CVE", style="cyan", no_wrap=True, min_width=15)
+    t.add_column("CVE", style="cyan", no_wrap=True, min_width=18)
     t.add_column("match", no_wrap=True, min_width=10)
     t.add_column("impact", no_wrap=True, min_width=11)
     t.add_column("CVSS", justify="right", no_wrap=True, min_width=4)
     t.add_column("KEV", no_wrap=True, min_width=3)
     t.add_column("exp", no_wrap=True, min_width=6)
-    t.add_column("what it is", no_wrap=True, overflow="ellipsis", max_width=max(30, c.width - 72))
+    t.add_column("what it is", no_wrap=True, overflow="ellipsis", max_width=max(30, c.width - 75))
     # RANKING CHANGE 2026-11-29 (revertable): the per-service table follows
     # the same order as the attack surface, so wildcard possibles sink here too.
     shown = sorted(shown, key=lambda f: f.priority)
@@ -393,7 +393,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
         cvss = Text(f"{f.cvss_score:.1f}" if f.cvss_score is not None else "—",
                     style=_SEV_STYLE.get(f.cvss_severity, "white"))
         t.add_row(
-            f.cve_id,
+            Text(f.cve_id + " !!", style="bold magenta") if f.go_first else f.cve_id,
             _conf_label(f),
             _impact_label(f),
             cvss,
