@@ -23,7 +23,8 @@ def test_defaults_freeswitch_cluecon():
 
 
 def test_lookup_cmd():
-    assert creds.lookup_cmd("Apache Tomcat") == "creds search apache"
+    assert creds.lookup_cmd("Apache Tomcat") == 'creds search "apache tomcat"'
+    assert creds.lookup_cmd("FreeSWITCH mod_sofia 1.10.1") == "creds search freeswitch"
     assert "creds search" in creds.lookup_cmd("")
 
 
@@ -69,3 +70,17 @@ def test_lookup_without_feed_is_curated_only(tmp_path, monkeypatch):
     monkeypatch.setattr(creds.cache, "feed_path", lambda name: tmp_path / name)
     monkeypatch.setattr(creds, "_FEED", None)
     assert creds.lookup("Redis key-value store") == ([], "")
+
+
+def test_curated_matches_whole_words_only():
+    # nmap's guessed service name for FreeSWITCH WSS on 7443 is not Oracle
+    assert creds.defaults_for("oracleas-https") == []
+    assert "system:manager" in creds.defaults_for("oracle-tns")
+    assert "sa:" in creds.defaults_for("ms-sql-s")
+    assert creds.defaults_for("Splunkd httpd") == ["admin:changeme"]
+
+
+def test_search_term_skips_umbrella_vendor(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
+    assert creds.lookup_cmd("Apache Solr") == 'creds search "apache solr"'
+    assert creds.lookup_cmd("Apache Struts 2") == "creds search struts"

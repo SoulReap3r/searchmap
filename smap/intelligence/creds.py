@@ -49,6 +49,7 @@ BUILTIN: dict[str, list[str]] = {
     "elasticsearch":           ["elastic:changeme"],
     "rabbitmq":                ["guest:guest"],
     "splunk":                  ["admin:changeme"],
+    "splunkd":                 ["admin:changeme"],      # nmap: "Splunkd httpd"
     "nagios":                  ["nagiosadmin:nagiosadmin", "nagiosadmin:PASSW0RD"],
     "cacti":                   ["admin:admin"],
     "pfsense":                 ["admin:pfsense"],
@@ -82,23 +83,28 @@ BUILTIN: dict[str, list[str]] = {
 }
 
 
+def _tokens(s: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[a-z0-9]+", s.lower()))
+
+
+def _has(toks: tuple[str, ...], key: tuple[str, ...]) -> bool:
+    """Whole-word match, so nmap's "oracleas-https" is not Oracle."""
+    n = len(key)
+    return any(toks[i:i + n] == key for i in range(len(toks) - n + 1))
+
+
+def _curated_keys(product: str) -> list[str]:
+    toks = _tokens(product or "")
+    return [k for k in sorted(BUILTIN, key=len, reverse=True) if _has(toks, _tokens(k))]
+
+
 def defaults_for(product: str) -> list[str]:
     """Known default user:pass pairs for a fingerprinted product. Longest
     (most specific) matching key wins, merged with shorter ones."""
-    p = (product or "").lower()
-    if not p:
-        return []
     out: list[str] = []
-    for key in sorted(BUILTIN, key=len, reverse=True):
-        if key in p:
-            for c in BUILTIN[key]:
-                if c not in out:
-                    out.append(c)
+    for key in _curated_keys(product):
+        out += [c for c in BUILTIN[key] if c not in out]
     return out
-
-
-def _tokens(s: str) -> tuple[str, ...]:
-    return tuple(re.findall(r"[a-z0-9]+", s.lower()))
 
 
 def _blank(s: str) -> str:
@@ -137,21 +143,19 @@ def _feed_index() -> dict[tuple[str, ...], list[str]]:
     return _FEED
 
 
-def feed_defaults(product: str) -> list[str]:
-    """Defaults from the synced feed: vendors whose whole words appear in the
-    product string; only the most specific (longest) vendor names are kept."""
+def _feed_keys(product: str) -> list[tuple[str, ...]]:
+    """Feed vendors whose whole words appear in the product string; only the
+    most specific (longest) vendor names are kept."""
     toks = _tokens(product or "")
-    if not toks:
-        return []
-    hits = [k for k in _feed_index()
-            if any(toks[i:i + len(k)] == k for i in range(len(toks) - len(k) + 1))]
-    if not hits:
-        return []
-    longest = max(len(k) for k in hits)
+    hits = [k for k in _feed_index() if _has(toks, k)]
+    longest = max((len(k) for k in hits), default=0)
+    return [k for k in hits if len(k) == longest]
+
+
+def feed_defaults(product: str) -> list[str]:
     out: list[str] = []
-    for k in hits:
-        if len(k) == longest:
-            out += [c for c in _feed_index()[k] if c not in out]
+    for k in _feed_keys(product):
+        out += [c for c in _feed_index()[k] if c not in out]
     return out
 
 
@@ -182,9 +186,25 @@ def creds_cli_available() -> bool:
     return shutil.which("creds") is not None
 
 
+def search_term(product: str) -> str:
+    """What to hand `creds search`: the key that matched, else the first word
+    that is not an umbrella vendor ("Apache Solr" -> solr, not apache)."""
+    keys = _curated_keys(product)
+    if keys:
+        return keys[0]
+    fk = _feed_keys(product)
+    if fk:
+        return " ".join(fk[0])
+    toks = _tokens(product or "")
+    return next((t for t in toks if t not in _FEED_SKIP), toks[0] if toks else "")
+
+
 def lookup_cmd(product: str) -> str:
     """The exam-legal command to look up *more* defaults for this product."""
-    return f"creds search {product.split()[0].lower()}" if product else "creds search <product>"
+    term = search_term(product)
+    if not term:
+        return "creds search <product>"
+    return f'creds search "{term}"' if " " in term else f"creds search {term}"
 
 
 def test_login(url: str, timeout: int = 120) -> list[str]:
