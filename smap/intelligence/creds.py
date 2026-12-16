@@ -31,8 +31,8 @@ CREDS_DB_GLOBS = (
     "/usr/share/defaultcreds-cheat-sheet/DefaultCreds_db.json",
 )
 
-# Umbrella vendors / protocol names: hundreds of unrelated device defaults, so a
-# hit on "Microsoft IIS httpd" or a bare "telnet" service would only be noise.
+# Umbrella vendors / protocol names: hundreds of unrelated device defaults, so
+# they are only shown (tagged generic) when nothing more specific matched.
 _FEED_SKIP = {
     "microsoft", "windows", "apache", "oracle", "ibm", "cisco", "hp", "dell",
     "intel", "sun", "linux", "unix", "novell", "compaq", "snmp", "telnet",
@@ -78,8 +78,17 @@ BUILTIN: dict[str, list[str]] = {
     "mssql":                   ["sa:", "sa:sa"],
     "mongodb":                 ["admin:"],
     "redis":                   [],
+    "snmp":                    [":public", ":private"],   # community strings
+    "microsoft-ds":            [":", "guest:"],           # SMB null / guest session
+    "netbios-ssn":             [":", "guest:"],
+    "samba":                   [":", "guest:"],
+    "ftp":                     ["anonymous:", "ftp:ftp"],
+    "ftpd":                    ["anonymous:", "ftp:ftp"],   # Microsoft / Pure-FTPd / FileZilla ftpd
+    "vsftpd":                  ["anonymous:", "ftp:ftp"],
+    "proftpd":                 ["anonymous:", "ftp:ftp"],
     "vnc":                     [],
     "oracle":                  ["system:manager", "sys:change_on_install", "scott:tiger"],
+    "oracle-tns":              ["system:manager", "sys:change_on_install", "scott:tiger"],
     "apache activemq":         ["admin:admin"],
     "apache airflow":          ["airflow:airflow"],
     "portainer":               [],
@@ -105,16 +114,20 @@ def _has(toks: tuple[str, ...], key: tuple[str, ...]) -> bool:
     return any(toks[i:i + n] == key for i in range(len(toks) - n + 1))
 
 
-def _curated_keys(product: str) -> list[str]:
+def _match(toks: tuple[str, ...], key: tuple[str, ...], exact: bool) -> bool:
+    return toks == key if exact else _has(toks, key)
+
+
+def _curated_keys(product: str, exact: bool = False) -> list[str]:
     toks = _tokens(product or "")
-    return [k for k in sorted(BUILTIN, key=len, reverse=True) if _has(toks, _tokens(k))]
+    return [k for k in sorted(BUILTIN, key=len, reverse=True) if _match(toks, _tokens(k), exact)]
 
 
-def defaults_for(product: str) -> list[str]:
+def defaults_for(product: str, exact: bool = False) -> list[str]:
     """Known default user:pass pairs for a fingerprinted product. Longest
     (most specific) matching key wins, merged with shorter ones."""
     out: list[str] = []
-    for key in _curated_keys(product):
+    for key in _curated_keys(product, exact):
         out += [c for c in BUILTIN[key] if c not in out]
     return out
 
@@ -174,7 +187,7 @@ def _feed_index() -> dict[tuple[str, ...], list[str]]:
         _FEED = {}
         for vendor, user, pw in feed_rows():
             key = _tokens(re.sub(r"\(.*?\)", " ", vendor))
-            if not key or (len(key) == 1 and key[0] in _FEED_SKIP):
+            if not key:
                 continue
             if user.lower() in _FEED_PLACEHOLDERS or pw.lower() in _FEED_PLACEHOLDERS:
                 continue
@@ -184,35 +197,91 @@ def _feed_index() -> dict[tuple[str, ...], list[str]]:
     return _FEED
 
 
+_RANK: Optional[dict[str, int]] = None
+
+
+def _by_commonness(creds: list[str]) -> list[str]:
+    """Most widely shipped creds first (counted across the whole feed), so a
+    long generic list leads with public/admin:admin, not the alphabet."""
+    global _RANK
+    if _RANK is None:
+        _RANK = {}
+        for _, u, p in feed_rows():
+            _RANK[f"{u}:{p}"] = _RANK.get(f"{u}:{p}", 0) + 1
+    return sorted(creds, key=lambda c: -_RANK.get(c, 0))
+
+
 def _reset() -> None:
-    global _ROWS, _FEED
-    _ROWS = _FEED = None
+    global _ROWS, _FEED, _RANK
+    _ROWS = _FEED = _RANK = None
 
 
-def _feed_keys(product: str) -> list[tuple[str, ...]]:
-    """Feed vendors whose whole words appear in the product string; only the
-    most specific (longest) vendor names are kept."""
+def _umbrella(key: tuple[str, ...]) -> bool:
+    return all(t in _FEED_SKIP for t in key)
+
+
+def _feed_keys(product: str, exact: bool = False) -> list[tuple[str, ...]]:
+    """Specific feed vendors whose whole words appear in the product string;
+    only the most specific (longest) vendor names are kept."""
     toks = _tokens(product or "")
-    hits = [k for k in _feed_index() if _has(toks, k)]
+    hits = [k for k in _feed_index() if not _umbrella(k) and _match(toks, k, exact)]
     longest = max((len(k) for k in hits), default=0)
     return [k for k in hits if len(k) == longest]
 
 
-def feed_defaults(product: str) -> list[str]:
+def feed_defaults(product: str, exact: bool = False) -> list[str]:
+    """Feed creds for a product, two ways in:
+    - vendors named inside the product ("Apache Solr" -> "Apache Solr (web)");
+    - vendors that extend what the product was identified as, anchored on the
+      curated key or the vendor above ("Apache Tomcat" -> "Apache Tomcat Host
+      Manager (web)"). Anchors made only of umbrella words never expand."""
+    fwd = _feed_keys(product, exact)
+    anchors = [_tokens(k) for k in _curated_keys(product, exact)] + fwd
+    anchors = [a for a in anchors if a and not _umbrella(a)]
+    wider = [k for k in _feed_index()
+             if k not in fwd and not _umbrella(k) and any(_has(k, a) for a in anchors)]
     out: list[str] = []
-    for k in _feed_keys(product):
+    for k in fwd:
         out += [c for c in _feed_index()[k] if c not in out]
-    return out
+    more: list[str] = []
+    for k in wider:
+        more += [c for c in _feed_index()[k] if c not in out and c not in more]
+    return out + _by_commonness(more)
 
 
-def lookup(product: str) -> tuple[list[str], str]:
-    """(creds, source): the curated table first, the synced feed only when it
-    has nothing. Source is 'curated', FEED_SOURCE, or '' for no hit."""
-    out = defaults_for(product)
-    if out:
-        return out, "curated"
-    out = feed_defaults(product)
-    return out, (FEED_SOURCE if out else "")
+# Windows plumbing with no login of its own: a generic "Microsoft" hit there
+# ("Microsoft Windows RPC", "... Kerberos", "... LDAP") is not a cred for it.
+_NO_LOGIN = {"rpc", "msrpc", "kerberos", "ldap", "epmap", "dns", "domain"}
+
+
+def generic_defaults(product: str, exact: bool = False) -> list[str]:
+    """Umbrella-vendor / protocol rows named in the product ("Microsoft ...",
+    a bare "snmp" or "vnc" service): broad, but better than showing nothing."""
+    toks = _tokens(product or "")
+    if _NO_LOGIN & set(toks):
+        return []
+    out: list[str] = []
+    for k in _feed_index():
+        if _umbrella(k) and _match(toks, k, exact):
+            out += [c for c in _feed_index()[k] if c not in out]
+    return _by_commonness(out)
+
+
+GENERIC_SOURCE = FEED_SOURCE + " generic"
+
+
+def lookup(product: str, exact: bool = False) -> tuple[list[str], str]:
+    """(creds, source): the curated table first, then the feed creds it lacks;
+    the generic umbrella rows only when neither had anything. Source is
+    'curated', FEED_SOURCE, 'curated+<FEED_SOURCE>', GENERIC_SOURCE or ''.
+    exact=True is for a bare nmap service name, which is only a guess from the
+    port number: "ftp" is FTP, "ftp-proxy" is not."""
+    cur = defaults_for(product, exact)
+    extra = [c for c in feed_defaults(product, exact) if c not in cur]
+    if cur or extra:
+        return cur + extra, "+".join(n for n, got in (("curated", cur), (FEED_SOURCE, extra)) if got)
+    gen = generic_defaults(product, exact)
+    return gen, (GENERIC_SOURCE if gen else "")
 
 
 def search(keyword: str) -> list[tuple[str, str, str]]:

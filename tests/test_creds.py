@@ -38,7 +38,14 @@ Apache,admin,jboss4
 Apache Solr (web),solr,SolrRocks
 ActiveMQ (general),admin,admin
 Microsoft,sa,<blank>
+Microsoft,Administrator,<blank>
 Samba,Any,Any
+Apache Tomcat Host Manager (web),admin,tomcat
+Apache Tomcat Host Manager (web),tomcat,tomcat
+MySQL,superdba,admin
+VNC,<blank>,password
+VNC,<blank>,admin
+Generic Router,<blank>,admin
 """
 
 
@@ -47,6 +54,7 @@ def _no_feed(tmp_path, monkeypatch):
     monkeypatch.setattr(creds, "CREDS_DB_GLOBS", ())
     monkeypatch.setattr(creds, "_ROWS", None)
     monkeypatch.setattr(creds, "_FEED", None)
+    monkeypatch.setattr(creds, "_RANK", None)
 
 
 def _with_feed(tmp_path, monkeypatch):
@@ -54,9 +62,22 @@ def _with_feed(tmp_path, monkeypatch):
     _no_feed(tmp_path, monkeypatch)
 
 
-def test_lookup_curated_wins_over_feed(tmp_path, monkeypatch):
+def test_lookup_merges_curated_then_feed_extras(tmp_path, monkeypatch):
     _with_feed(tmp_path, monkeypatch)
-    assert creds.lookup("Apache Tomcat")[1] == "curated"
+    out, src = creds.lookup("MySQL")
+    assert src == "curated+defaultcreds"
+    assert out[:2] == creds.defaults_for("MySQL") and out[2:] == ["superdba:admin"]
+    # curated-only when the feed adds nothing new
+    assert creds.lookup("FreeSWITCH mod_sofia 1.10.1") == ([":ClueCon"], "curated")
+
+
+def test_feed_vendor_that_extends_the_product_is_found(tmp_path, monkeypatch):
+    # "Apache Tomcat Host Manager" is longer than nmap's "Apache Tomcat"; it
+    # still belongs to it, via the curated key it extends. Dupes are not repeated.
+    _with_feed(tmp_path, monkeypatch)
+    out, src = creds.lookup("Apache Tomcat/Coyote JSP engine")
+    assert src == "curated+defaultcreds" and "admin:tomcat" in out
+    assert out.count("tomcat:tomcat") == 1
 
 
 def test_lookup_falls_back_to_feed(tmp_path, monkeypatch):
@@ -67,12 +88,23 @@ def test_lookup_falls_back_to_feed(tmp_path, monkeypatch):
     assert creds.lookup("Apache ActiveMQ")[0] == ["admin:admin"]
 
 
-def test_feed_skips_umbrella_vendors_and_partial_words(tmp_path, monkeypatch):
+def test_umbrella_vendors_only_as_generic_last_resort(tmp_path, monkeypatch):
     _with_feed(tmp_path, monkeypatch)
-    assert creds.lookup("Microsoft IIS httpd") == ([], "")
-    assert creds.lookup("Apache httpd") == ([], "")
+    out, src = creds.lookup("Microsoft IIS httpd")
+    assert src == creds.GENERIC_SOURCE and set(out) == {"sa:", "Administrator:"}
+    assert creds.lookup("Apache httpd") == (["admin:jboss4"], creds.GENERIC_SOURCE)
+    assert creds.lookup("vnc")[1] == creds.GENERIC_SOURCE
+    # never mixed in when something specific matched
+    assert "admin:jboss4" not in creds.lookup("Apache Solr")[0]
+    assert "admin:jboss4" not in creds.lookup("Apache Tomcat")[0]
+
+
+def test_feed_skips_partial_words_and_placeholders(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
     assert creds.feed_defaults("Redistribution proxy") == []
-    assert creds.lookup("Samba smbd") == ([], "")    # placeholder row, not a cred
+    assert "Any:Any" not in creds.feed_defaults("Samba smbd")    # placeholder row, not a cred
+    for ftp in ("vsftpd", "ProFTPD", "Microsoft ftpd", "Pure-FTPd"):
+        assert creds.lookup(ftp)[0][0] == "anonymous:", ftp
 
 
 def test_lookup_without_feed_is_curated_only(tmp_path, monkeypatch):
@@ -131,3 +163,21 @@ def test_cli_creds_subcommand(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "SolrRocks" in out and "solr-userpass.txt" in out
     assert cli.main(["creds", "nosuchproductxyz"]) == 1
+
+
+def test_bare_service_name_must_match_exactly(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
+    assert creds.lookup("ftp", exact=True)[0][:1] == ["anonymous:"]
+    assert creds.lookup("ftp-proxy", exact=True) == ([], "")      # nmap's port guess for 8021
+    assert creds.lookup("microsoft-ds", exact=True) == ([":", "guest:"], "curated")
+    assert creds.lookup("Windows Server 2016 Standard 14393 microsoft-ds")[0] == [":", "guest:"]
+    assert "system:manager" in creds.lookup("oracle-tns", exact=True)[0]
+    assert creds.lookup("vnc", exact=True)[1] == creds.GENERIC_SOURCE
+
+
+def test_no_generic_creds_on_windows_plumbing(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
+    for prod in ("Microsoft Windows RPC", "Microsoft Windows Kerberos",
+                 "Microsoft Windows Active Directory LDAP"):
+        assert creds.lookup(prod) == ([], ""), prod
+    assert creds.lookup("Microsoft Terminal Services")[1] == creds.GENERIC_SOURCE

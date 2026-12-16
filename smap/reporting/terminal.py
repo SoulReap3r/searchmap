@@ -283,7 +283,10 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
         src = getattr(svc, "default_creds_source", "")
         c.print(f"    [bold red]creds[/]     [red]try: {', '.join(_fmt_cred(x) for x in svc.default_creds[:6])}[/]"
                 + (f" [dim]+{extra} more[/]" if extra > 0 else "")
-                + (f"  [dim]· from {src} feed[/]" if src == _creds.FEED_SOURCE else "")
+                + (f"  [dim]· from {src} feed[/]" if src == _creds.FEED_SOURCE
+                   else f"  [dim]· curated + {_creds.FEED_SOURCE} feed[/]" if "+" in src
+                   else f"  [dim]· generic vendor/protocol defaults ({_creds.FEED_SOURCE})[/]"
+                   if src == _creds.GENERIC_SOURCE else "")
                 + f"  [dim]· more: {_creds.lookup_cmd(svc.product or svc.name)}[/]")
     if svc.creds_tested:
         c.print(f"    [bold green]VALID[/]     [green]{' · '.join(svc.creds_tested[:4])}[/]")

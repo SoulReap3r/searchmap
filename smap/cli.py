@@ -387,6 +387,14 @@ def cmd_update(argv: list[str]) -> int:
         print(f"[+] default creds: {info['rows']} creds across {info['vendors']} vendors ({info['bytes']} bytes)")
     except Exception as ex:
         print(f"[!] default-creds update failed: {ex}")
+    import shutil
+    import subprocess
+    if shutil.which("creds"):
+        try:
+            subprocess.run(["creds", "update"], capture_output=True, timeout=120)
+            print("[+] creds CLI database refreshed (creds update)")
+        except (subprocess.SubprocessError, OSError) as ex:
+            print(f"[!] creds update failed: {ex}")
     st = cache.stats()
     print(f"[*] intel cache: {st['entries']} entries, {st['bytes']//1024} KiB at {st['dir']}")
     print("[i] NVD is queried on demand and cached per-item; searchsploit DB: run `searchsploit -u`")
