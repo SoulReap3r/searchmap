@@ -92,8 +92,9 @@ def run_doctor(argv: list[str]) -> int:
     c.print(f"  CISA KEV feed: " + ("[green]present[/]" if cisa.have_feed()
             else "[yellow]absent[/] [dim](run: searchmap update-db)[/]"))
     from .intelligence import creds
-    c.print(f"  default-creds feed: " + ("[green]present[/]" if creds.have_feed()
-            else "[yellow]absent[/] [dim](run: searchmap update-db)[/]"))
+    loc = creds.feed_location()
+    c.print(f"  default-creds db: " + (f"[green]present[/] [dim]{loc}[/]" if loc
+            else "[yellow]absent[/] [dim](run: searchmap update-db, or pipx install defaultcreds-cheat-sheet)[/]"))
 
     # policy
     c.print("\n[bold]operating profiles[/]")

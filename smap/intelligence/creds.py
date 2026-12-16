@@ -1,11 +1,15 @@
 """Default-credential lookup, keyed to the product searchmap fingerprints.
 
 Exam-safe: this only *prints* the known defaults to try (a curated table, then
-the synced DefaultCreds cheat-sheet as fallback). Actually testing them is the opt-in, lab-only
-`--creds-test` path (see `test_login`), which wraps `changeme`.
+the DefaultCreds cheat-sheet as fallback, the same data the `creds` CLI uses).
+Actually testing them is the opt-in, lab-only `--creds-test` path (see
+`test_login`), which wraps `changeme`.
 """
 from __future__ import annotations
 import csv
+import glob
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +22,14 @@ from ..core import cache, http
 FEED_URL = "https://raw.githubusercontent.com/ihebski/DefaultCreds-cheat-sheet/main/DefaultCreds-Cheat-Sheet.csv"
 FEED_FILE = "defaultcreds.csv"
 FEED_SOURCE = "defaultcreds"
+# The `creds` CLI keeps the same rows as a TinyDB JSON: its per-user copy after
+# `creds search/update`, else the copy shipped inside the package (offline).
+CREDS_DB_GLOBS = (
+    "~/.local/share/defaultcreds-cheat-sheet/DefaultCreds_db.json",
+    "~/.local/share/pipx/venvs/defaultcreds-cheat-sheet/lib/python3*/site-packages/DefaultCreds/DefaultCreds_db.json",
+    "/usr/lib/python3*/dist-packages/DefaultCreds/DefaultCreds_db.json",
+    "/usr/share/defaultcreds-cheat-sheet/DefaultCreds_db.json",
+)
 
 # Umbrella vendors / protocol names: hundreds of unrelated device defaults, so a
 # hit on "Microsoft IIS httpd" or a bare "telnet" service would only be noise.
@@ -112,7 +124,47 @@ def _blank(s: str) -> str:
     return "" if s.lower() == "<blank>" else s
 
 
+def creds_db_path() -> Optional[str]:
+    for pattern in CREDS_DB_GLOBS:
+        hits = sorted(glob.glob(os.path.expanduser(pattern)))
+        if hits:
+            return hits[-1]
+    return None
+
+
+def feed_location() -> Optional[str]:
+    """Where fallback rows come from: searchmap's own synced CSV, else the
+    `creds` CLI's database."""
+    own = cache.feed_path(FEED_FILE)
+    return str(own) if own.exists() else creds_db_path()
+
+
+def _read_rows(path: str) -> list[tuple[str, str, str]]:
+    try:
+        if path.endswith(".json"):
+            table = json.load(open(path, encoding="utf-8")).get("_default", {})
+            raw = [(r.get("product", ""), r.get("username", ""), r.get("password", ""))
+                   for r in table.values()]
+        else:
+            with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+                raw = [tuple(r) for r in csv.reader(fh) if len(r) == 3]
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [(v.strip(), _blank(u), _blank(p)) for v, u, p in raw
+            if v.strip().lower() != "productvendor"]
+
+
+_ROWS: Optional[list[tuple[str, str, str]]] = None
 _FEED: Optional[dict[tuple[str, ...], list[str]]] = None
+
+
+def feed_rows() -> list[tuple[str, str, str]]:
+    """Every fallback row as (vendor, user, password), blanks already ''."""
+    global _ROWS
+    if _ROWS is None:
+        loc = feed_location()
+        _ROWS = _read_rows(loc) if loc else []
+    return _ROWS
 
 
 def _feed_index() -> dict[tuple[str, ...], list[str]]:
@@ -120,27 +172,21 @@ def _feed_index() -> dict[tuple[str, ...], list[str]]:
     global _FEED
     if _FEED is None:
         _FEED = {}
-        path = cache.feed_path(FEED_FILE)
-        try:
-            with open(path, encoding="utf-8", errors="replace", newline="") as fh:
-                rows = csv.reader(fh)
-                next(rows, None)
-                for row in rows:
-                    if len(row) != 3:
-                        continue
-                    key = _tokens(re.sub(r"\(.*?\)", " ", row[0]))
-                    if not key or (len(key) == 1 and key[0] in _FEED_SKIP):
-                        continue
-                    user, pw = _blank(row[1]), _blank(row[2])
-                    if user.lower() in _FEED_PLACEHOLDERS or pw.lower() in _FEED_PLACEHOLDERS:
-                        continue
-                    cred = f"{user}:{pw}"
-                    lst = _FEED.setdefault(key, [])
-                    if cred not in lst:
-                        lst.append(cred)
-        except OSError:
-            pass
+        for vendor, user, pw in feed_rows():
+            key = _tokens(re.sub(r"\(.*?\)", " ", vendor))
+            if not key or (len(key) == 1 and key[0] in _FEED_SKIP):
+                continue
+            if user.lower() in _FEED_PLACEHOLDERS or pw.lower() in _FEED_PLACEHOLDERS:
+                continue
+            lst = _FEED.setdefault(key, [])
+            if f"{user}:{pw}" not in lst:
+                lst.append(f"{user}:{pw}")
     return _FEED
+
+
+def _reset() -> None:
+    global _ROWS, _FEED
+    _ROWS = _FEED = None
 
 
 def _feed_keys(product: str) -> list[tuple[str, ...]]:
@@ -169,21 +215,44 @@ def lookup(product: str) -> tuple[list[str], str]:
     return out, (FEED_SOURCE if out else "")
 
 
+def search(keyword: str) -> list[tuple[str, str, str]]:
+    """Manual lookup, like `creds search`: (source, product, 'user:pass') for
+    every curated key and feed vendor containing the keyword. Unlike the
+    per-service fallback this keeps umbrella vendors: you asked for them."""
+    kw = (keyword or "").lower().strip()
+    if not kw:
+        return []
+    out = [("curated", key, c) for key in sorted(BUILTIN) if kw in key for c in BUILTIN[key]]
+    out += [(FEED_SOURCE, v, f"{u}:{p}") for v, u, p in feed_rows() if kw in v.lower()]
+    return out
+
+
+def export(rows: list[tuple[str, str, str]], keyword: str, outdir: str = ".") -> list[str]:
+    """Wordlists for a spray: <kw>-userpass.txt (hydra -C), -users.txt, -passwords.txt."""
+    stem = re.sub(r"[^a-z0-9]+", "-", keyword.lower()).strip("-") or "creds"
+    pairs = list(dict.fromkeys(c for _, _, c in rows))
+    users = list(dict.fromkeys(c.split(":", 1)[0] for c in pairs))
+    pwds = list(dict.fromkeys(c.split(":", 1)[1] for c in pairs))
+    os.makedirs(outdir, exist_ok=True)
+    written = []
+    for suffix, lines in (("userpass", pairs), ("users", users), ("passwords", pwds)):
+        path = os.path.join(outdir, f"{stem}-{suffix}.txt")
+        with open(path, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        written.append(path)
+    return written
+
+
 def update() -> dict:
-    global _FEED
     dest = cache.feed_path(FEED_FILE)
     n = http.download(FEED_URL, dest)
-    _FEED = None
+    _reset()
     return {"bytes": n, "vendors": len(_feed_index()),
             "rows": sum(len(v) for v in _feed_index().values())}
 
 
 def have_feed() -> bool:
-    return cache.feed_path(FEED_FILE).exists()
-
-
-def creds_cli_available() -> bool:
-    return shutil.which("creds") is not None
+    return feed_location() is not None
 
 
 def search_term(product: str) -> str:
@@ -200,11 +269,11 @@ def search_term(product: str) -> str:
 
 
 def lookup_cmd(product: str) -> str:
-    """The exam-legal command to look up *more* defaults for this product."""
+    """The command to look up *more* defaults for this product."""
     term = search_term(product)
     if not term:
-        return "creds search <product>"
-    return f'creds search "{term}"' if " " in term else f"creds search {term}"
+        return "searchmap creds <product>"
+    return f'searchmap creds "{term}"' if " " in term else f"searchmap creds {term}"
 
 
 def test_login(url: str, timeout: int = 120) -> list[str]:

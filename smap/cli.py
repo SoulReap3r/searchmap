@@ -12,6 +12,8 @@
     searchmap --xml scan.xml --app 80='Mezzanine 4.2.0'           add an app you know runs on the port
     searchmap cve CVE-2021-41773       look up one CVE
     searchmap research "Apache 2.4.49" ad-hoc product research
+    searchmap creds tomcat             default creds: curated table + DefaultCreds db
+    searchmap creds tomcat -e loot/    + write tomcat-userpass.txt (hydra -C), -users, -passwords
     searchmap doctor                   dependency / connectivity / policy check
     searchmap update-db                refresh CISA KEV feed + caches
     searchmap report scan.json --format html
@@ -391,6 +393,38 @@ def cmd_update(argv: list[str]) -> int:
     return 0
 
 
+# --------------------------------------------------------------- creds --------
+def cmd_creds(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="searchmap creds",
+                                description="default creds for a product (curated table, then the DefaultCreds db)")
+    p.add_argument("keyword", nargs="+", help="product or vendor, matched as a substring")
+    p.add_argument("-e", "--export", nargs="?", const=".", metavar="DIR",
+                   help="write <kw>-userpass.txt (hydra -C), <kw>-users.txt, <kw>-passwords.txt (default: .)")
+    a = p.parse_args(argv)
+    from rich.console import Console
+    from rich.table import Table
+    from .intelligence import creds
+    from .reporting.terminal import _fmt_cred
+    kw = " ".join(a.keyword)
+    rows = creds.search(kw)
+    c = Console()
+    if not rows:
+        where = creds.feed_location() or "no DefaultCreds db (run: searchmap update-db)"
+        c.print(f"[-] no default creds for '{kw}'  [dim]· searched curated + {where}[/]")
+        return 1
+    t = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    for col in ("source", "product", "creds"):
+        t.add_column(col)
+    for src, prod, cred in rows:
+        t.add_row(f"[green]{src}[/]" if src == "curated" else f"[dim]{src}[/]", prod, _fmt_cred(cred))
+    c.print(t)
+    c.print(f"[dim]{len(rows)} rows · fallback db: {creds.feed_location() or 'absent'}[/]")
+    if a.export:
+        for path in creds.export(rows, kw, a.export):
+            c.print(f"[+] {path}")
+    return 0
+
+
 # -------------------------------------------------------------- report --------
 def cmd_report(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="searchmap report", description="re-render a saved JSON scan")
@@ -414,7 +448,7 @@ def cmd_report(argv: list[str]) -> int:
 
 
 SUBCOMMANDS = {"cve": cmd_cve, "research": cmd_research, "doctor": cmd_doctor,
-               "update-db": cmd_update, "report": cmd_report}
+               "update-db": cmd_update, "report": cmd_report, "creds": cmd_creds}
 
 
 def main(argv: list[str] | None = None) -> int:
