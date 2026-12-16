@@ -378,6 +378,13 @@ def cmd_update(argv: list[str]) -> int:
         print(f"[+] CISA KEV: {info['count']} entries (catalog {info['version']}, {info['bytes']} bytes)")
     except Exception as ex:
         print(f"[!] KEV update failed: {ex}")
+    from .intelligence import creds
+    print("[*] refreshing default-creds fallback (DefaultCreds cheat-sheet) ...")
+    try:
+        info = creds.update()
+        print(f"[+] default creds: {info['rows']} creds across {info['vendors']} vendors ({info['bytes']} bytes)")
+    except Exception as ex:
+        print(f"[!] default-creds update failed: {ex}")
     st = cache.stats()
     print(f"[*] intel cache: {st['entries']} entries, {st['bytes']//1024} KiB at {st['dir']}")
     print("[i] NVD is queried on demand and cached per-item; searchsploit DB: run `searchsploit -u`")

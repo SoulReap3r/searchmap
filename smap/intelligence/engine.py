@@ -470,7 +470,7 @@ def enrich_service(svc: Service, *, offline: bool = False,
     # service name still names the software, and its defaults still apply.
     # Set before the early return so a bare service still shows its creds.
     apply_pairings(svc)
-    svc.default_creds = creds.defaults_for(svc.product or svc.name)
+    svc.default_creds, svc.default_creds_source = creds.lookup(svc.product or svc.name)
     if not svc.product:
         _enrich_apps(svc, offline=offline, include_not_applicable=include_not_applicable)
         _script_findings(svc, offline=offline)

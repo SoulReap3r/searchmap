@@ -362,6 +362,7 @@ class Service:
     enum_steps: list[EnumStep] = field(default_factory=list)
     recommendations: list[Recommendation] = field(default_factory=list)
     default_creds: list[str] = field(default_factory=list)   # known defaults to try
+    default_creds_source: str = ""                            # 'curated' or the fallback feed
     creds_tested: list[str] = field(default_factory=list)     # lab-only --creds-test hits
     notes: list[str] = field(default_factory=list)
     # nmap NSE script output for this port, {script id: output}

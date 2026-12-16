@@ -1,12 +1,34 @@
 """Default-credential lookup, keyed to the product searchmap fingerprints.
 
-Exam-safe: this only *prints* the known defaults to try (a curated table, like
-the DefaultCreds cheat-sheet). Actually testing them is the opt-in, lab-only
+Exam-safe: this only *prints* the known defaults to try (a curated table, then
+the synced DefaultCreds cheat-sheet as fallback). Actually testing them is the opt-in, lab-only
 `--creds-test` path (see `test_login`), which wraps `changeme`.
 """
 from __future__ import annotations
+import csv
+import re
 import shutil
 import subprocess
+from typing import Optional
+
+from ..core import cache, http
+
+# Fallback when BUILTIN has nothing: the DefaultCreds-Cheat-Sheet CSV (~3.7k
+# rows, the list the `creds` CLI searches), synced by `searchmap update-db`.
+FEED_URL = "https://raw.githubusercontent.com/ihebski/DefaultCreds-cheat-sheet/main/DefaultCreds-Cheat-Sheet.csv"
+FEED_FILE = "defaultcreds.csv"
+FEED_SOURCE = "defaultcreds"
+
+# Umbrella vendors / protocol names: hundreds of unrelated device defaults, so a
+# hit on "Microsoft IIS httpd" or a bare "telnet" service would only be noise.
+_FEED_SKIP = {
+    "microsoft", "windows", "apache", "oracle", "ibm", "cisco", "hp", "dell",
+    "intel", "sun", "linux", "unix", "novell", "compaq", "snmp", "telnet",
+    "ssh", "ftp", "http", "https", "vnc", "award", "ami", "prime", "rm",
+    "generic", "default",
+}
+# Feed rows that are notes, not a credential you can type.
+_FEED_PLACEHOLDERS = {"any", "(any)", "(random password)", "<see comment>", "serial#"}
 
 # normalized product substring  ->  ["user:pass", ...] most-likely first
 BUILTIN: dict[str, list[str]] = {
@@ -53,6 +75,10 @@ BUILTIN: dict[str, list[str]] = {
     "jupyter":                 [],
     "cisco":                   ["cisco:cisco", "admin:admin"],
     "printer":                 ["admin:admin", "admin:"],
+    # FreeSWITCH event socket (ESL, usually :8021) accepts password only; the
+    # EDB-47799 command-exec path hinges on the shipped default ClueCon.
+    "freeswitch":              [":ClueCon"],
+    "asterisk":                ["admin:amp111", "admin:admin"],
 }
 
 
@@ -69,6 +95,87 @@ def defaults_for(product: str) -> list[str]:
                 if c not in out:
                     out.append(c)
     return out
+
+
+def _tokens(s: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[a-z0-9]+", s.lower()))
+
+
+def _blank(s: str) -> str:
+    s = s.strip()
+    return "" if s.lower() == "<blank>" else s
+
+
+_FEED: Optional[dict[tuple[str, ...], list[str]]] = None
+
+
+def _feed_index() -> dict[tuple[str, ...], list[str]]:
+    """Vendor tokens (the '(web)' / '(ssh)' suffix dropped) -> 'user:pass' list."""
+    global _FEED
+    if _FEED is None:
+        _FEED = {}
+        path = cache.feed_path(FEED_FILE)
+        try:
+            with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+                rows = csv.reader(fh)
+                next(rows, None)
+                for row in rows:
+                    if len(row) != 3:
+                        continue
+                    key = _tokens(re.sub(r"\(.*?\)", " ", row[0]))
+                    if not key or (len(key) == 1 and key[0] in _FEED_SKIP):
+                        continue
+                    user, pw = _blank(row[1]), _blank(row[2])
+                    if user.lower() in _FEED_PLACEHOLDERS or pw.lower() in _FEED_PLACEHOLDERS:
+                        continue
+                    cred = f"{user}:{pw}"
+                    lst = _FEED.setdefault(key, [])
+                    if cred not in lst:
+                        lst.append(cred)
+        except OSError:
+            pass
+    return _FEED
+
+
+def feed_defaults(product: str) -> list[str]:
+    """Defaults from the synced feed: vendors whose whole words appear in the
+    product string; only the most specific (longest) vendor names are kept."""
+    toks = _tokens(product or "")
+    if not toks:
+        return []
+    hits = [k for k in _feed_index()
+            if any(toks[i:i + len(k)] == k for i in range(len(toks) - len(k) + 1))]
+    if not hits:
+        return []
+    longest = max(len(k) for k in hits)
+    out: list[str] = []
+    for k in hits:
+        if len(k) == longest:
+            out += [c for c in _feed_index()[k] if c not in out]
+    return out
+
+
+def lookup(product: str) -> tuple[list[str], str]:
+    """(creds, source): the curated table first, the synced feed only when it
+    has nothing. Source is 'curated', FEED_SOURCE, or '' for no hit."""
+    out = defaults_for(product)
+    if out:
+        return out, "curated"
+    out = feed_defaults(product)
+    return out, (FEED_SOURCE if out else "")
+
+
+def update() -> dict:
+    global _FEED
+    dest = cache.feed_path(FEED_FILE)
+    n = http.download(FEED_URL, dest)
+    _FEED = None
+    return {"bytes": n, "vendors": len(_feed_index()),
+            "rows": sum(len(v) for v in _feed_index().values())}
+
+
+def have_feed() -> bool:
+    return cache.feed_path(FEED_FILE).exists()
 
 
 def creds_cli_available() -> bool:

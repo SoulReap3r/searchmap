@@ -91,6 +91,9 @@ def run_doctor(argv: list[str]) -> int:
     c.print(f"  intel cache: {st['entries']} entries, {st['bytes']//1024} KiB  [dim]{st['dir']}[/]")
     c.print(f"  CISA KEV feed: " + ("[green]present[/]" if cisa.have_feed()
             else "[yellow]absent[/] [dim](run: searchmap update-db)[/]"))
+    from .intelligence import creds
+    c.print(f"  default-creds feed: " + ("[green]present[/]" if creds.have_feed()
+            else "[yellow]absent[/] [dim](run: searchmap update-db)[/]"))
 
     # policy
     c.print("\n[bold]operating profiles[/]")

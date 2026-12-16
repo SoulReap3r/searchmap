@@ -89,8 +89,15 @@ def _exploit_cmd(f) -> str:
 
 
 def _fmt_cred(c: str) -> str:
-    """'root:' (empty password) -> 'root:(blank)' for readability."""
-    return c[:-1] + ":(blank)" if c.endswith(":") else c
+    """Make empty halves readable: 'root:' -> 'root:(blank)', ':ClueCon' ->
+    '(no user):ClueCon' (e.g. FreeSWITCH event socket, password-only auth)."""
+    if c == ":":
+        return "(no auth)"
+    if c.endswith(":"):
+        return c[:-1] + ":(blank)"
+    if c.startswith(":"):
+        return "(no user):" + c[1:]
+    return c
 
 
 def _conf_label(f) -> Text:
@@ -272,8 +279,12 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
         c.print(f"    [dim]note      {n}[/]")
     if svc.default_creds:
         from ..intelligence import creds as _creds
+        extra = len(svc.default_creds) - 6
+        src = getattr(svc, "default_creds_source", "")
         c.print(f"    [bold red]creds[/]     [red]try: {', '.join(_fmt_cred(x) for x in svc.default_creds[:6])}[/]"
-                f"  [dim]· more: {_creds.lookup_cmd(svc.product)}[/]")
+                + (f" [dim]+{extra} more[/]" if extra > 0 else "")
+                + (f"  [dim]· from {src} feed[/]" if src == _creds.FEED_SOURCE else "")
+                + f"  [dim]· more: {_creds.lookup_cmd(svc.product)}[/]")
     if svc.creds_tested:
         c.print(f"    [bold green]VALID[/]     [green]{' · '.join(svc.creds_tested[:4])}[/]")
 
