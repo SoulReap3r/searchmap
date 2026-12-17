@@ -288,6 +288,9 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
                    else f"  [dim]· generic vendor/protocol defaults ({_creds.FEED_SOURCE})[/]"
                    if src == _creds.GENERIC_SOURCE else "")
                 + f"  [dim]· more: {_creds.lookup_cmd(svc.product or svc.name)}[/]")
+    else:
+        from ..intelligence import creds as _creds
+        c.print(f"    [dim]creds     {_creds.no_creds_reason(svc.product or svc.name)}[/]")
     if svc.creds_tested:
         c.print(f"    [bold green]VALID[/]     [green]{' · '.join(svc.creds_tested[:4])}[/]")
 

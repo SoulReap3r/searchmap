@@ -46,6 +46,7 @@ MySQL,superdba,admin
 VNC,<blank>,password
 VNC,<blank>,admin
 Generic Router,<blank>,admin
+LDAP Account Manager (web),lam,lam
 """
 
 
@@ -177,7 +178,16 @@ def test_bare_service_name_must_match_exactly(tmp_path, monkeypatch):
 
 def test_no_generic_creds_on_windows_plumbing(tmp_path, monkeypatch):
     _with_feed(tmp_path, monkeypatch)
-    for prod in ("Microsoft Windows RPC", "Microsoft Windows Kerberos",
-                 "Microsoft Windows Active Directory LDAP"):
+    for prod in ("Microsoft Windows RPC", "Microsoft Windows Kerberos", "Simple DNS Plus"):
         assert creds.lookup(prod) == ([], ""), prod
+    assert creds.lookup("Microsoft Windows Active Directory LDAP") == ([":"], "curated")
+    # a one-word key does not drag in longer, unrelated product names
     assert creds.lookup("Microsoft Terminal Services")[1] == creds.GENERIC_SOURCE
+
+
+def test_no_creds_reason_says_it_was_checked(tmp_path, monkeypatch):
+    _no_feed(tmp_path, monkeypatch)
+    assert "update-db" in creds.no_creds_reason("OpenSSH")
+    _with_feed(tmp_path, monkeypatch)
+    assert creds.no_creds_reason("OpenSSH") == "none known · checked curated + DefaultCreds"
+    assert creds.no_creds_reason("Microsoft Windows RPC").startswith("n/a")

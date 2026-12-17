@@ -194,6 +194,9 @@ def html_report(result: ScanResult) -> str:
                            if a.get("client") else f"app: <b>{e(lab)}</b> <span class='meta'>({e(a['source'])})</span>")
             if s.default_creds:
                 sub.append("default creds to try: <b>" + e(", ".join(s.default_creds[:6])) + "</b>")
+            elif s.product or s.name:
+                from ..intelligence import creds as _creds
+                sub.append("<span class='meta'>default creds: " + e(_creds.no_creds_reason(s.product or s.name)) + "</span>")
             if sub:
                 o.append("<p class='sub'>" + " · ".join(sub) + "</p>")
             for n in s.notes[:2]:

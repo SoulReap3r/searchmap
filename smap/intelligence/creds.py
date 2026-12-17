@@ -82,6 +82,7 @@ BUILTIN: dict[str, list[str]] = {
     "microsoft-ds":            [":", "guest:"],           # SMB null / guest session
     "netbios-ssn":             [":", "guest:"],
     "samba":                   [":", "guest:"],
+    "ldap":                    [":"],                     # anonymous bind
     "ftp":                     ["anonymous:", "ftp:ftp"],
     "ftpd":                    ["anonymous:", "ftp:ftp"],   # Microsoft / Pure-FTPd / FileZilla ftpd
     "vsftpd":                  ["anonymous:", "ftp:ftp"],
@@ -234,10 +235,11 @@ def feed_defaults(product: str, exact: bool = False) -> list[str]:
     - vendors named inside the product ("Apache Solr" -> "Apache Solr (web)");
     - vendors that extend what the product was identified as, anchored on the
       curated key or the vendor above ("Apache Tomcat" -> "Apache Tomcat Host
-      Manager (web)"). Anchors made only of umbrella words never expand."""
+      Manager (web)"). Only multi-word anchors expand, never umbrella ones."""
     fwd = _feed_keys(product, exact)
     anchors = [_tokens(k) for k in _curated_keys(product, exact)] + fwd
-    anchors = [a for a in anchors if a and not _umbrella(a)]
+    # one-word anchors are too loose: "ldap" would pull in LDAP Account Manager
+    anchors = [a for a in anchors if len(a) > 1 and not _umbrella(a)]
     wider = [k for k in _feed_index()
              if k not in fwd and not _umbrella(k) and any(_has(k, a) for a in anchors)]
     out: list[str] = []
@@ -250,8 +252,8 @@ def feed_defaults(product: str, exact: bool = False) -> list[str]:
 
 
 # Windows plumbing with no login of its own: a generic "Microsoft" hit there
-# ("Microsoft Windows RPC", "... Kerberos", "... LDAP") is not a cred for it.
-_NO_LOGIN = {"rpc", "msrpc", "kerberos", "ldap", "epmap", "dns", "domain"}
+# ("Microsoft Windows RPC", "... Kerberos") is not a cred for it.
+_NO_LOGIN = {"rpc", "msrpc", "kerberos", "epmap", "dns", "domain"}
 
 
 def generic_defaults(product: str, exact: bool = False) -> list[str]:
@@ -268,6 +270,15 @@ def generic_defaults(product: str, exact: bool = False) -> list[str]:
 
 
 GENERIC_SOURCE = FEED_SOURCE + " generic"
+
+
+def no_creds_reason(product: str) -> str:
+    """Why a port shows no default creds, so 'none' reads as checked, not skipped."""
+    if _NO_LOGIN & set(_tokens(product or "")):
+        return "n/a · no login on this service"
+    if feed_location() is None:
+        return "none known · curated table only, no DefaultCreds db (run: searchmap update-db)"
+    return "none known · checked curated + DefaultCreds"
 
 
 def lookup(product: str, exact: bool = False) -> tuple[list[str], str]:
