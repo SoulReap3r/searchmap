@@ -5,6 +5,7 @@
     searchmap <target> --deep-enum     + credentialed enum suggestions
     searchmap <target> --profile lab   enable lab-only engines
     searchmap <target> --no-udp        skip the default UDP 161 SNMP check
+    searchmap <target> --quick         faster version detection (intensity 5), can miss Java RMI / GlassFish admin
     searchmap --xml scan.xml           ingest an existing nmap -oX
     searchmap <target> -p 80 8000      scan only these ports (target goes before -p)
     searchmap --xml scan.xml --html    also save searchmap-<target>.html and open it
@@ -108,6 +109,9 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("--cve", action="store_true", help="add nmap vuln/vulners NSE")
     p.add_argument("--deep-enum", action="store_true", help="include credentialed enum steps")
     p.add_argument("--no-fp", action="store_true", help="skip active web fingerprinting")
+    p.add_argument("--quick", action="store_true",
+                   help="version detection at intensity 5: about half the time; on Metasploitable 3 it missed "
+                        "Java RMI on 1617 and GlassFish admin on 4848, so not the default")
     p.add_argument("--single-pass", action="store_true",
                    help="one nmap -sV -p- pass instead of the fast sweep then -sV per host")
     p.add_argument("--no-udp", action="store_true",
@@ -192,7 +196,7 @@ def cmd_scan(argv: list[str]) -> int:
                          progress=prog, note=note)
             else:
                 nmap.run_two_phase(targets, xml, cve=use_cve, top=a.top, quiet=not a.verbose,
-                                   progress=prog, note=note, workers=a.workers, timings=T)
+                                   progress=prog, note=note, workers=a.workers, timings=T, quick=a.quick)
         result.hosts = nmap.ingest(xml)
         print(f"[i] nmap XML: {xml}", file=sys.stderr)
         sources.append("nmap")

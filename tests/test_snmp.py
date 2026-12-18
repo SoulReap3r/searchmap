@@ -218,3 +218,17 @@ def test_bare_runtime_is_not_searched():
     assert _bare_runtime({"product": "ASP.NET", "version": ""})
     assert not _bare_runtime({"product": "PHP", "version": "5.4.16"})
     assert not _bare_runtime({"product": "Drupal", "version": ""})
+
+
+def test_rpcinfo_names_rpc_ports():
+    from smap.core.models import Host, Service
+    from smap.discovery.nmap import apply_rpcinfo
+    h = Host(ip="10.0.0.2")
+    rpc = Service(111, "tcp", "rpcbind", version="2")
+    rpc.scripts["rpcinfo"] = ("\n  program version    port/proto  service\n  100000  2            111/tcp   rpcbind\n"
+                              "  100003  2,3,4       2049/tcp   nfs\n  100005  1,2,3      42655/tcp   mountd\n")
+    nfs, mnt = Service(2049, "tcp", "rpcbind"), Service(42655, "tcp", "rpcbind")
+    h.services = [rpc, nfs, mnt]
+    apply_rpcinfo(h)
+    assert (nfs.name, nfs.version) == ("nfs", "2-4") and (mnt.name, mnt.version) == ("mountd", "1-3")
+    assert rpc.name == "rpcbind"

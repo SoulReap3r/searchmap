@@ -111,7 +111,7 @@ def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
 
 def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, top: int | None = None,
                   timeout: int = 1800, rate: int = 0, workers: int = 4, quiet: bool = True,
-                  progress=None, note=None, timings: dict | None = None) -> str:
+                  progress=None, note=None, timings: dict | None = None, quick: bool = False) -> str:
     """Port sweep (-p-, nmap's adaptive -T4 timing) over the live hosts, then -sV on each
     live host's open ports only, hosts in parallel: a slow host delays only
     itself. Writes one merged nmap XML to *xml_out*, like run()."""
@@ -188,9 +188,14 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
 
     def versions(ip: str) -> str:
         out = os.path.join(work, f"sv-{ip.replace(':', '_')}.xml")
+        # rpcinfo always (names RPC programs from 111 in one query). Intensity
+        # 5 only with --quick: it halves -sV time (MS2 143->76s, MS3 175->76s,
+        # lab 165->78s, 177->91s) but on MS3 lost Java RMI on 1617 (the JMX
+        # way in) and GlassFish admin on 4848; rarity-7 probes are skipped
         c = ["nmap", "-sV", "-T4", "-n", "-Pn", "-p", ",".join(map(str, found[ip])), "-oX", out]
-        if cve:
-            c += ["--script", "vuln,vulners"]
+        if quick:
+            c[2:2] = ["--version-intensity", "5"]
+        c += ["--script", "vuln,vulners,rpcinfo" if cve else "rpcinfo"]
         t0 = time.time()
         running[ip] = t0
         try:
@@ -297,6 +302,25 @@ def smb_os_discovery(ip: str, ports: str = "139,445", timeout: int = 120) -> str
     return ""
 
 
+_RPCINFO = re.compile(r"^\s*(\d{6})\s+([\d,]+)\s+(\d+)/(tcp|udp)\s+(\S+)", re.M)
+
+
+def apply_rpcinfo(host: Host) -> None:
+    """rpcinfo (on 111) maps RPC programs to ports: name the ports -sV left
+    as plain 'rpcbind' (nfs on 2049, mountd, nlockmgr, status on high ports)."""
+    text = next((s.scripts.get("rpcinfo", "") for s in host.services if s.scripts.get("rpcinfo")), "")
+    if not text:
+        return
+    by_port = {}
+    for prog, vers, port, proto, name in _RPCINFO.findall(text):
+        v = sorted(int(x) for x in vers.split(",") if x)
+        by_port.setdefault((int(port), proto), (name, prog, f"{v[0]}-{v[-1]}" if len(v) > 1 else str(v[0])))
+    for s in host.services:
+        hit = by_port.get((s.port, s.proto))
+        if hit and s.port != 111 and s.name in ("rpcbind", "", "unknown"):
+            s.name, s.version, s.extrainfo = hit[0], hit[2], f"RPC #{hit[1]}"
+
+
 def ingest(path: str) -> list[Host]:
     import sys
     try:
@@ -380,5 +404,6 @@ def ingest(path: str) -> list[Host]:
             found = sorted(set(CVE_RE.findall(out)))
             if found:
                 target.notes.append("nmap NSE flagged: " + ", ".join(found))
+        apply_rpcinfo(host)
         hosts.append(host)
     return hosts
