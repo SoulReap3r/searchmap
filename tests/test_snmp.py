@@ -171,3 +171,43 @@ def test_samba_range_and_smb_os_discovery_version():
     out = "\n  OS: Unix (Samba 3.0.20-Debian)\n  Computer name: metasploitable\n"
     assert nmap.samba_version(out) == "3.0.20-Debian"
     assert nmap.samba_version("OS: Windows 6.1 (Windows 7 Professional)") == ""
+
+
+def test_nmap_progress_lines():
+    from smap.discovery.nmap import progress_line
+    st = {}
+    assert progress_line(st, "Starting Nmap 7.95 ( https://nmap.org )") is None
+    msg = progress_line(st, "Stats: 0:00:35 elapsed; 2 hosts completed (6 up), 4 undergoing SYN Stealth Scan")
+    assert "SYN Stealth Scan" in msg and "6 host(s) up, 4 still scanning" in msg
+    msg = progress_line(st, "SYN Stealth Scan Timing: About 42.17% done; ETC: 03:59 (0:01:06 remaining)")
+    assert "42%" in msg and "nmap guesses 0:01:06 left" in msg
+    msg = progress_line(st, "Service scan Timing: About 85.00% done; ETC: 04:02 (0:00:09 remaining)")
+    assert msg.startswith("nmap: Service scan") and "85%" in msg
+
+
+def test_nmap_verbose_events():
+    from smap.discovery.nmap import event_line
+    assert event_line("Discovered open port 22/tcp on 192.168.178.151").startswith("[+] 192.168.178.151")
+    assert "22/tcp open" in event_line("Discovered open port 22/tcp on 192.168.178.151")
+    ev = event_line("Completed SYN Stealth Scan against 192.168.178.151 in 14.20s (1 host left)")
+    assert ev.startswith("[✓] 192.168.178.151") and "port sweep done in 14s" in ev and "1 host(s) left" in ev
+    assert event_line("Initiating SYN Stealth Scan at 03:55") is None
+
+
+def test_replay_fixes_from_lab_150_155():
+    from smap.core.models import Service, CveFinding
+    from smap.fingerprint import apps
+    from smap.intelligence import creds, engine
+    # a page title that only names the server is not an app
+    iis = Service(80, "tcp", "http", product="Microsoft IIS httpd", version="10.0")
+    apps.add_app(iis, "IIS Windows", "", "page title")
+    assert iis.apps == []
+    # nmap's placeholder name gives no creds
+    assert creds.for_service("", "unknown") == ([], "")
+    # OpenSSH for Windows counts as a Windows host, and a Linux-only CVE is held back
+    ssh = Service(22, "tcp", "ssh", product="OpenSSH", version="for_Windows_8.1", host_ip="10.0.0.3")
+    engine.mark_os_family([ssh])
+    assert ssh.os_family == "windows"
+    ssh.findings = [CveFinding("CVE-2026-123158", description="sshd in OpenSSH before 10.6p2 on Linux, when musl libc is used")]
+    engine._mark_wrong_os(ssh)
+    assert ssh.findings[0].wrong_os

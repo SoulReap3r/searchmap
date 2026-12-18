@@ -321,6 +321,18 @@ def metric(cve: dict) -> dict:
     return {"score": None, "severity": "", "vector": "", "version": ""}
 
 
+def no_auth_anywhere(cve: dict) -> bool:
+    """Network-reachable with no login in ANY of NVD's CVSS versions. Later
+    re-scores mark classics PR:L (EternalBlue, Elasticsearch MVEL RCE) where
+    the original v2 vector, and practice, say Au:N."""
+    for fam, rows in cve.get("metrics", {}).items():
+        for e in rows or []:
+            v = e.get("cvssData", {}).get("vectorString", "")
+            if "AV:N" in v and ("PR:N" in v or "Au:N" in v):
+                return True
+    return False
+
+
 def references(cve: dict) -> list[dict]:
     return [{"url": r.get("url", ""), "tags": r.get("tags", [])}
             for r in cve.get("references", [])]

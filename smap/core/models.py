@@ -16,6 +16,9 @@ MSF_RANK_BONUS = True         # an 'excellent'-ranked Metasploit exploit module 
 DEMOTE_LOCAL = True           # confirmed/likely but needs a shell already (AV:L/AV:P) -> tier 1
 PROMOTE_EXPLOIT_LEADS = True  # unverified, unauth network RCE-class, exploit on disk or msf module -> tier 0
 PROMOTE_GO_FIRST = True       # a !! (go_first) finding ranks above every other tier
+PROMOTE_NEEDS_FEW = True      # PROMOTE_EXPLOIT_LEADS only when the product has few unverified candidates
+DEMOTE_NEEDS_LOGIN = True     # needs a login + nothing to run -> out of the top tier
+LEAD_POOL_MAX = 5
 
 _CONDITION = re.compile(
     r"\bwhen\b[^.]{0,80}\b(?:is|are)\s+(?:used|enabled|configured|set)|non-default|not the default|"
@@ -207,6 +210,13 @@ class CveFinding:
     # is a version-only match with nothing to run: distros backport fixes
     # without changing the upstream version, so it is probably patched.
     backport: str = ""
+    # how many unverified candidates the same product produced on this port:
+    # the only distccd CVE is a lead, one of 88 version-unknown Tomcat CVEs is not
+    pool: int = 0
+    # some CVSS version NVD holds says network + no login (see nvd.no_auth_anywhere)
+    no_auth_any: bool = False
+    # the description pins an OS the host is not running (set by the engine)
+    wrong_os: bool = False
 
     @property
     def client_side(self) -> bool:
@@ -325,6 +335,13 @@ class CveFinding:
         # shell first is not a way in, so it ranks with the leads, not above them.
         if DEMOTE_LOCAL and tier == 0 and re.search(r"AV:[LP]", v):
             tier = 1
+        # RANKING CHANGE 2026-12-18 (revertable, measured): the attack surface
+        # is about getting in. A bug that needs a login (PR:L/H, Au:S/M) and has
+        # nothing to run (scp command injection, CVE-2020-15778 on a lab box)
+        # is not a way in; it ranks with the leads, not above them.
+        if (DEMOTE_NEEDS_LOGIN and tier == 0 and not usable and not self.no_auth_any
+                and re.search(r"PR:[LH]|Au:[SM]", v)):
+            tier = 1
         if (DEMOTE_CONDITIONAL and tier == 0 and self.confidence == Confidence.PROBABLE
                 and not usable and _CONDITION.search(self.description or "")):
             tier = 1
@@ -333,7 +350,11 @@ class CveFinding:
         # or a module - is top tier even when the version could not be read.
         if (PROMOTE_EXPLOIT_LEADS and tier == 1 and self.confidence == Confidence.POSSIBLE
                 and not self.weak and usable
-                and (("AV:N" in v and ("PR:N" in v or "Au:N" in v))
+                # RANKING CHANGE 2026-12-18 (revertable, measured): on the real
+                # Metasploitable 2 scan 88 unverified Tomcat CVEs filled the top
+                # tier and pushed the distccd and UnrealIRCd backdoors out of it
+                and not (PROMOTE_NEEDS_FEW and self.pool > LEAD_POOL_MAX)
+                and (("AV:N" in v and ("PR:N" in v or "Au:N" in v)) or self.no_auth_any
                      # a CVE-less Exploit-DB row has no vector: its title says 'remote'
                      or (self.cve_id.startswith("EDB-") and re.search(r"remote|unauth", self.description, re.I)))
                 and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read")):
@@ -395,6 +416,7 @@ class Service:
     default_creds_source: str = ""                            # 'curated' or the fallback feed
     creds_tested: list[str] = field(default_factory=list)     # lab-only --creds-test hits
     access: str = ""                                          # access with no login at all (nmap 'bindshell')
+    os_family: str = ""                                       # 'windows' / 'linux' from the host's other banners
     notes: list[str] = field(default_factory=list)
     # nmap NSE script output for this port, {script id: output}
     scripts: dict = field(default_factory=dict)

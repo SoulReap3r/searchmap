@@ -23,10 +23,64 @@ def available() -> bool:
     return shutil.which("nmap") is not None
 
 
+_STATS = re.compile(r"Stats: ([\d:]+) elapsed; (\d+) hosts? completed \((\d+) up\), (\d+) undergoing (.+)")
+_TIMING = re.compile(r"^(.+?) Timing: About ([\d.]+)% done(?:; ETC: (\S+) \(([\d:]+) remaining\))?")
+
+
+_OPEN = re.compile(r"Discovered open port (\d+)/(tcp|udp) on (\S+)")
+_DONE = re.compile(r"Completed (.+?) against (\S+) in ([\d.]+)s(?: \((\d+) hosts? left\))?")
+
+
+def event_line(line: str) -> str | None:
+    """A line worth keeping on screen from nmap -v: an open port as it is
+    found, or a host finishing a phase (which shows who is holding the rest)."""
+    m = _OPEN.search(line)
+    if m:
+        return f"[+] {m.group(3):<16} {m.group(1)}/{m.group(2)} open"
+    m = _DONE.search(line)
+    if m and m.group(1) in ("SYN Stealth Scan", "Connect Scan", "Service scan"):
+        what = "port sweep" if "Scan" in m.group(1) and m.group(1) != "Service scan" else "service scan"
+        left = f" · {m.group(4)} host(s) left" if m.group(4) else ""
+        return f"[✓] {m.group(2):<16} {what} done in {float(m.group(3)):.0f}s{left}"
+    return None
+
+
+def progress_line(state: dict, line: str) -> str | None:
+    """Fold one line of nmap's --stats-every output into *state* and return
+    the progress text to show, or None if the line says nothing new."""
+    m = _STATS.search(line)
+    if m:
+        state.update(elapsed=m.group(1), done=int(m.group(2)), up=int(m.group(3)),
+                     busy=int(m.group(4)), phase=m.group(5).strip())
+        return _progress_text(state)
+    m = _TIMING.search(line.strip())
+    if m:
+        state.update(phase=m.group(1), pct=float(m.group(2)), etc=m.group(3) or "", left=m.group(4) or "")
+        return _progress_text(state)
+    return None
+
+
+def _progress_text(st: dict) -> str:
+    bits = [f"nmap: {st.get('phase', 'scanning')}"]
+    if "pct" in st:
+        bits.append(f"{st['pct']:.0f}%")
+    if st.get("left"):
+        bits.append(f"nmap guesses {st['left']} left")
+    if st.get("up"):
+        bits.append(f"{st['up']} host(s) up, {st.get('busy', 0)} still scanning")
+    if st.get("t0"):
+        import time
+        e = int(time.time() - st["t0"])
+        bits.append(f"{e // 60}:{e % 60:02d} elapsed")
+    elif st.get("elapsed"):
+        bits.append(f"{st['elapsed']} elapsed")
+    return " · ".join(bits)
+
+
 def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
         cve: bool = False, timeout: int = 1800, extra: list[str] | None = None,
         ports: str | None = None, quiet: bool = False,
-        top: int | None = None) -> str:
+        top: int | None = None, progress=None, note=None) -> str:
     cmd = ["nmap", "--open", "-sV", "-T4", "-oX", xml_out]
     if ports:
         cmd += ["-p", ports]
@@ -44,11 +98,157 @@ def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
     # quiet: suppress nmap's own stdout/stderr (incl. the SF-Port fingerprint
     # wall) — we parse the XML anyway. -v restores it.
     sink = subprocess.DEVNULL if quiet else None
+    if quiet and progress:
+        # read nmap's own progress lines instead of throwing stdout away
+        _run_with_progress(cmd[:1] + ["-v", "--stats-every", "5s"] + cmd[1:], timeout, progress, note)
+        return xml_out
     try:
         subprocess.run(cmd, timeout=timeout, check=False, stdout=sink, stderr=sink)
     except (subprocess.TimeoutExpired, KeyboardInterrupt):
         pass
     return xml_out
+
+
+def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, top: int | None = None,
+                  timeout: int = 1800, rate: int = 1000, workers: int = 4, quiet: bool = True,
+                  progress=None, note=None) -> str:
+    """Fast port sweep (-p- --min-rate) over every target, then -sV on each
+    live host's open ports only, hosts in parallel: a slow host delays only
+    itself. Writes one merged nmap XML to *xml_out*, like run()."""
+    import tempfile
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import xml.etree.ElementTree as StdET
+    targets = list(targets)
+    work = tempfile.mkdtemp(prefix="searchmap_2p_")
+    # phase 0: which hosts are up, said at once. The sweep would use the same
+    # discovery anyway, so scanning only these loses nothing; a single target
+    # that ignores discovery (no ping on lab boxes) is swept with -Pn instead.
+    if progress:
+        progress("nmap: host discovery")
+    ping = os.path.join(work, "ping.xml")
+    try:
+        subprocess.run(["nmap", "-sn", "-n", "-T4", "-oX", ping] + targets, timeout=300, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        pass
+    up = [h.ip for h in ingest(ping)]
+    single = len(targets) == 1 and not re.search(r"[-/,*]", targets[0])
+    if up:
+        if note:
+            note(f"[*] {len(up)} host(s) up: {', '.join(up)}")
+        sweep_targets = up
+    elif single:
+        if note:
+            note(f"[!] {targets[0]} did not answer host discovery (ping blocked?): sweeping it anyway with -Pn")
+        sweep_targets = targets
+    else:
+        if note:
+            note("[!] no host answered discovery")
+        sweep_targets = []
+    sweep = os.path.join(work, "sweep.xml")
+    cmd = ["nmap", "--open", "-T4", "-n", "-Pn", "--min-rate", str(rate), "-oX", sweep]
+    cmd += ["--top-ports", str(top)] if top else ["-p-"]
+    cmd += sweep_targets
+    if not sweep_targets:
+        cmd = []
+    if cmd and quiet and progress:
+        _run_with_progress(cmd[:1] + ["-v", "--stats-every", "5s"] + cmd[1:], timeout, progress, note)
+    elif cmd:
+        try:
+            subprocess.run(cmd, timeout=timeout, check=False,
+                           stdout=subprocess.DEVNULL if quiet else None, stderr=subprocess.DEVNULL if quiet else None)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
+    found = {h.ip: sorted({s.port for s in h.services if s.proto == "tcp"}) for h in ingest(sweep)} if cmd else {}
+    found = {ip: ports for ip, ports in found.items() if ports}
+    done = [0]
+    running: dict = {}
+    import threading
+    stop = threading.Event()
+    t_start = time.time()
+
+    def tick():
+        while not stop.wait(1):
+            if progress and running:
+                slow = ", ".join(f"{ip} ({int(time.time() - t)}s)" for ip, t in sorted(running.items()))
+                e = int(time.time() - t_start)
+                progress(f"nmap: version scan · {done[0]}/{len(found)} host(s) done · still on {slow} · "
+                         f"{e // 60}:{e % 60:02d} elapsed")
+    threading.Thread(target=tick, daemon=True).start()
+
+    def versions(ip: str) -> str:
+        out = os.path.join(work, f"sv-{ip.replace(':', '_')}.xml")
+        c = ["nmap", "-sV", "-T4", "-n", "-Pn", "-p", ",".join(map(str, found[ip])), "-oX", out]
+        if cve:
+            c += ["--script", "vuln,vulners"]
+        t0 = time.time()
+        running[ip] = t0
+        try:
+            subprocess.run(c + [ip], timeout=timeout, check=False,
+                           stdout=subprocess.DEVNULL if quiet else None, stderr=subprocess.DEVNULL if quiet else None)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
+        done[0] += 1
+        running.pop(ip, None)
+        if note:
+            note(f"[✓] {ip:<16} version scan done in {time.time() - t0:.0f}s ({len(found[ip])} port(s))")
+        if progress:
+            progress(f"nmap: version scan · {done[0]}/{len(found)} host(s) done")
+        return out
+
+    if progress:
+        progress(f"nmap: version scan on {len(found)} host(s), {sum(map(len, found.values()))} port(s)")
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(found) or 1))) as pool:
+            outs = list(pool.map(versions, list(found)))
+    finally:
+        stop.set()
+    # merge: one nmaprun document holding every host, so --xml reuse still works
+    merged = None
+    for path in outs:
+        try:
+            root = ET.parse(path).getroot()
+        except Exception:
+            continue
+        if merged is None:
+            merged = root
+        else:
+            for h in root.findall("host"):
+                merged.append(h)
+    if merged is None:
+        merged = StdET.Element("nmaprun")
+    StdET.ElementTree(merged).write(xml_out, encoding="unicode")
+    return xml_out
+
+
+def _run_with_progress(cmd: list[str], timeout: int, progress, note=None) -> None:
+    import threading
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    timer = threading.Timer(timeout, proc.kill)
+    timer.start()
+    import time
+    state: dict = {"t0": time.time()}
+    stop = threading.Event()
+
+    def tick():                    # keep the clock moving between nmap's stats lines
+        while not stop.wait(1):
+            progress(_progress_text(state))
+    threading.Thread(target=tick, daemon=True).start()
+    try:
+        for line in proc.stdout:
+            ev = event_line(line) if note else None
+            if ev:
+                note(ev)
+            msg = progress_line(state, line)
+            if msg:
+                progress(msg)
+        proc.wait()
+    except KeyboardInterrupt:
+        proc.kill()
+    finally:
+        stop.set()
+        timer.cancel()
 
 
 _SAMBA_VER = re.compile(r"Samba (\d+\.\d+(?:\.\d+)?[\w.~+-]*)")

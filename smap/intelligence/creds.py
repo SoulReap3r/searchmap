@@ -329,6 +329,8 @@ def for_service(product: str, name: str = "", apps: tuple[str, ...] = ()) -> tup
     if product:
         take(defaults_for(product), "curated")
         take(feed_defaults(product), FEED_SOURCE)
+    if name in ("unknown", "tcpwrapped", "?", "generic"):
+        name = ""            # nmap's placeholders, not names (DefaultCreds has a vendor called "Unknown")
     if name:
         take(defaults_for(name, exact=True), "curated")
         take(feed_defaults(name, exact=True), FEED_SOURCE)

@@ -213,6 +213,26 @@ def share_versions(services: list) -> None:
         if s.product and not s.version and hit:
             s.version = hit[0]
             s.notes.append(f"version {hit[0]} taken from the same product on port {hit[1]}")
+    mark_os_family(services)
+
+
+_WIN_BANNER = re.compile(r"\bMicrosoft\b|Windows|\bIIS\b|HTTPAPI", re.I)      # "OpenSSH for_Windows_8.1"
+_LINUX_BANNER = re.compile(r"\b(?:Linux|Ubuntu|Debian|CentOS|Red Hat|Fedora|SUSE|FreeBSD|OpenBSD)\b|\bel\d\b", re.I)
+
+
+def mark_os_family(services: list) -> None:
+    """Which OS a host runs, from its own banners: Windows if any service is
+    a Microsoft one, Linux/Unix if any names a distro and none is Microsoft.
+    Left empty when the banners do not say (a lone nginx)."""
+    by_host: dict = {}
+    for s in services:
+        by_host.setdefault(s.host_ip, []).append(s)
+    for svcs in by_host.values():
+        text = [f"{s.product} {s.version} {s.extrainfo}" for s in svcs]
+        fam = "windows" if any(_WIN_BANNER.search(t) for t in text) else \
+              "linux" if any(_LINUX_BANNER.search(t) for t in text) else ""
+        for s in svcs:
+            s.os_family = fam
 
 
 MAX_LEAD_CVES = 6
@@ -230,6 +250,7 @@ def _lead_finding(cid: str, component: str, *, offline: bool, evidence: str) -> 
     met = nvd.metric(raw)
     f.cvss_score, f.cvss_severity = met["score"], met["severity"]
     f.cvss_vector, f.cvss_version = met["vector"], met["version"]
+    f.no_auth_any = nvd.no_auth_anywhere(raw)
     f.kev, f.kev_date = nvd.kev_inline(raw)
     if not f.kev and cisa.is_kev(cid):
         f.kev = True
@@ -467,12 +488,22 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
     transport still surfaces what is known to attack it. Nothing is assumed
     about the product: the evidence line says where the lead came from."""
     mods = msf.by_port(svc.port)
+    # a module for the other OS is not a lead: OMIGOD (exploit/linux/...) on a
+    # Windows WinRM port, a D-Link router module on a Windows RPC port
+    wrong = {"windows": "exploit/linux/", "linux": "exploit/windows/"}.get(svc.os_family)
+    if wrong:
+        mods = [m for m in mods if not m["module"].startswith(wrong)]
     if not mods:
         return
+    # how many exploit modules claim this port: one (Mobile Mouse on 9099) is
+    # a sharp lead, five unrelated products on 9999 are a guess
+    n_exploits = len({m["module"] for m in mods if m["module"].startswith("exploit/") and m["cves"]})
     svc.port_leads = mods
     have = {f.cve_id for f in svc.findings}
     seen: set[str] = set()
     for m in mods:
+        if not m["module"].startswith("exploit/"):
+            continue        # a scanner or login module (winrm_login, CVE-1999-0502) is not an exploit
         for cid in m["cves"]:
             if cid in seen or cid in have or len(seen) >= MAX_LEAD_CVES:
                 continue
@@ -482,6 +513,8 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
                 f"the product on this port is not identified"))
             if not f:
                 continue
+            _settle_with_version(svc, f, offline=offline)
+            f.pool = n_exploits * 10 if n_exploits > 1 else 1     # see models.LEAD_POOL_MAX
             svc.findings.append(f)
     svc.findings.sort(key=lambda f: f.priority)
 
@@ -507,6 +540,9 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
             cpe = nvd.resolve_app_cpe(app["product"], offline=offline)
         app["known"] = bool(cpe)
         if not cpe:
+            # NVD does not know the name, Exploit-DB may (Simple PHP Photo
+            # Gallery, from a page title): its remote exploits become leads
+            _app_exploit_leads(svc, app, offline=offline)
             continue
         # A product that numbers releases as whole numbers (Salt 3000, then
         # 3000.1) reports a bare '3000'. Long bare numbers are otherwise read
@@ -588,6 +624,99 @@ def distro_of(svc: Service) -> str:
     return next((name for rx, name in _DISTRO if rx.search(text)), "")
 
 
+_HOT_TITLE = re.compile(r"(?i)remote code|\brce\b|code execution|command execution|command injection|"
+                        r"remote file inclusion|\brfi\b|arbitrary file upload|file upload|unauth|sql injection|"
+                        r"authentication bypass|backdoor")
+
+
+def _app_exploit_leads(svc: Service, app: dict, *, offline: bool) -> None:
+    if not exploitdb.available():
+        return
+    name, ver = app["product"], app.get("version") or ""
+    exs = [e for e in exploitdb.by_query(f"{name} {ver}".strip())
+           if names_product(e.title, name) and not other_product(e.title, name)
+           and _HOT_TITLE.search(e.title) and not _DOS_RX.search(e.title)
+           and (not ver or title_fits(e.title, ver))]
+    app["exploits"] = exs[:5]
+    have = {f.cve_id for f in svc.findings}
+    for e in exs[:3]:
+        ids = e.cves or []
+        if ids:
+            for cid in ids[:2]:
+                if cid in have:
+                    continue
+                f = _lead_finding(cid, name, offline=offline,
+                                  evidence=f"Exploit-DB entry '{e.title}' names {name}, found on this port")
+                if f:
+                    svc.findings.append(f)
+                    have.add(cid)
+            continue
+        f = CveFinding(cve_id=f"EDB-{e.edb_id}")
+        if f.cve_id in have:
+            continue
+        f.description, f.confidence, f.component = e.title, Confidence.POSSIBLE, name
+        f.evidence = [f"Exploit-DB entry names {name}, found on this port; it has no CVE id"]
+        f.missing_evidence = [f"read the exploit: confirm {name}{' ' + ver if ver else ''} and its version"]
+        f.exploits = [e]
+        svc.findings.append(f)
+        have.add(f.cve_id)
+
+
+_DOS_RX = re.compile(r"(?i)denial of service|\(dos\)|\bdos\b|\(poc\)")
+
+
+def _settle_with_version(svc: Service, f: CveFinding, *, offline: bool) -> None:
+    """A lead that came by port or title, on a service whose product and
+    version ARE known: check the version against the CVE's own NVD range.
+    Elasticsearch 1.1.1 and CVE-2014-3120 ('before 1.2.0') came in as a port
+    lead, 'unverified', with the version sitting right there."""
+    if not (svc.resolved_cpe and svc.version):
+        return
+    try:
+        cpe = CPE.parse(svc.resolved_cpe)
+    except ValueError:
+        return
+    raw = nvd.fetch_one(f.cve_id, offline=offline)
+    a = assess(raw, cpe) if raw else None
+    if a and a.confidence in (Confidence.CONFIRMED, Confidence.PROBABLE):
+        f.confidence, f.weak = a.confidence, ""
+        f.evidence = (a.evidence or []) + f.evidence
+        f.missing_evidence = a.missing_evidence
+
+
+_ON_LINUX = re.compile(r"\bon (?:Linux|Unix|macOS|FreeBSD|OpenBSD)\b|\bmusl\b|\bglibc\b", re.I)
+_ON_WINDOWS = re.compile(r"\bon (?:Microsoft )?Windows\b", re.I)
+
+
+def _mark_wrong_os(svc: Service) -> None:
+    """A CVE whose description pins another OS than the host's: 'sshd ... on
+    Linux, when musl libc is used' on OpenSSH for Windows."""
+    for f in svc.findings:
+        d = f.description or ""
+        if (svc.os_family == "windows" and _ON_LINUX.search(d)) or \
+           (svc.os_family == "linux" and _ON_WINDOWS.search(d)):
+            f.wrong_os = True
+
+
+def _mark_pools(svc: Service) -> None:
+    """Size of each product's unverified candidate set on this port."""
+    from collections import Counter
+    # only the candidates that compete for promotion: unverified, in the
+    # default view, with an exploit on disk or a module
+    unv = [f for f in svc.findings if f.confidence == Confidence.POSSIBLE and not f.weak and f.headline
+           and not f.is_dos and any(e.edb_id or e.is_metasploit for e in f.exploits)
+           and f.component != "port lead"]          # port leads are sized by their port in _port_leads
+    sizes = Counter(f.component for f in unv)
+    for f in unv:
+        f.pool = sizes[f.component]
+    svc.findings.sort(key=lambda f: f.priority)
+
+
+# nmap labels for Windows plumbing name the OS, not a product: NVD's free-text
+# match gave "Microsoft Windows RPC" a 2007 CVE. No version, no product: no CVEs.
+_WINDOWS_PLUMBING = re.compile(r"^Microsoft Windows (?:RPC|RPC over HTTP|netbios-ssn|Kerberos|Active Directory LDAP)\b")
+
+
 def _mark_backports(svc: Service) -> None:
     """A distro package keeps the upstream version and backports the fix, so
     a version-only match with nothing to run is probably already patched. One
@@ -618,6 +747,10 @@ def enrich_service(svc: Service, *, offline: bool = False,
         svc.access = "open shell, no login (nmap matched a bind-shell banner)"
     svc.default_creds, svc.default_creds_source = creds.for_service(
         svc.product, svc.name, tuple(a["product"] for a in svc.apps if not a.get("client")))
+    if _WINDOWS_PLUMBING.match(svc.product or "") and not windows_smb_banner(svc):
+        svc.findings = []
+        _script_findings(svc, offline=offline)
+        return
     if windows_smb_banner(svc):
         svc.findings = []
         _smb_os_leads(svc, offline=offline)
@@ -681,3 +814,5 @@ def enrich_service(svc: Service, *, offline: bool = False,
     _exploit_title_leads(svc, offline=offline)
     _script_findings(svc, offline=offline)
     _mark_backports(svc)
+    _mark_wrong_os(svc)
+    _mark_pools(svc)

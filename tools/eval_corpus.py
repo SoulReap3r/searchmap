@@ -231,6 +231,54 @@ BOXES = [
       S(42655, 'mountd', '', '1-3', extrainfo='RPC #100005'),
       S(44691, 'status', '', '1', extrainfo='RPC #100024'),
       S(57848, 'java-rmi', 'GNU Classpath grmiregistry', '')]),
+    # real scan (2026-12-18): Metasploitable 3 (Windows 2008 R2) on the user's
+    # Proxmox, 42 services. 8484's Jenkins comes from its X-Jenkins header, as
+    # searchmap's own fingerprint read it. Any documented way in counts:
+    # EternalBlue, Elasticsearch 1.1.1 MVEL/Groovy, ManageEngine, Jenkins,
+    # Struts, Axis2.
+    ("R metasploitable3 (real scan, 42 services)", ["CVE-2017-0144", "CVE-2014-3120", "CVE-2015-1427", "CVE-2015-8249",
+                                                   "CVE-2015-8103", "CVE-2016-3087", "CVE-2010-0219"],
+     [S(21, 'ftp', 'Microsoft ftpd', ''),
+      S(22, 'ssh', 'OpenSSH', '7.1', extrainfo='protocol 2.0'),
+      S(80, 'http', 'Microsoft IIS httpd', '7.5'),
+      S(135, 'msrpc', 'Microsoft Windows RPC', ''),
+      S(139, 'netbios-ssn', 'Microsoft Windows netbios-ssn', ''),
+      S(445, 'microsoft-ds', 'Microsoft Windows Server 2008 R2 - 2012 microsoft-ds', ''),
+      S(1617, 'java-rmi', 'Java RMI', ''),
+      S(3306, 'mysql', 'MySQL', '5.5.20-log'),
+      S(3700, 'giop', '', ''),
+      S(3820, 'giop', '', ''),
+      S(3920, 'exasoftport1', '', ''),
+      S(4848, 'http', 'Oracle GlassFish', '4.0', extrainfo='Servlet 3.1; JSP 2.3; Java 1.8'),
+      S(5985, 'http', 'Microsoft HTTPAPI httpd', '2.0', extrainfo='SSDP/UPnP'),
+      S(7676, 'java-message-service', 'Java Message Service', '301'),
+      S(8009, 'ajp13', 'Apache Jserv', '', extrainfo='Protocol v1.3'),
+      S(8020, 'http', 'Apache httpd', ''),
+      S(8027, 'papachi-p2p-srv', '', ''),
+      S(8080, 'http', 'Oracle GlassFish', '4.0', extrainfo='Servlet 3.1; JSP 2.3; Java 1.8'),
+      S(8181, 'http', 'Oracle GlassFish', '4.0', extrainfo='Servlet 3.1; JSP 2.3; Java 1.8'),
+      S(8282, 'http', 'Apache Tomcat/Coyote JSP engine', '1.1'),
+      S(8383, 'http', 'Apache httpd', ''),
+      S(8484, 'http', 'Jetty', 'winstone-2.8', headers={"X-Jenkins": "1.637", "X-Hudson": "1.395"}),
+      S(8585, 'http', 'Apache httpd', '2.2.21', extrainfo='(Win64) PHP/5.3.10 DAV/2'),
+      S(8686, 'java-rmi', 'Java RMI', ''),
+      S(9200, 'http', 'Elasticsearch REST API', '1.1.1', extrainfo='name: Prototype; Lucene 4.7'),
+      S(9300, 'vrace', '', ''),
+      S(47001, 'http', 'Microsoft HTTPAPI httpd', '2.0', extrainfo='SSDP/UPnP'),
+      S(49152, 'msrpc', 'Microsoft Windows RPC', ''),
+      S(49153, 'msrpc', 'Microsoft Windows RPC', ''),
+      S(49154, 'msrpc', 'Microsoft Windows RPC', ''),
+      S(49175, 'msrpc', 'Microsoft Windows RPC', ''),
+      S(49176, 'java-rmi', 'Java RMI', ''),
+      S(49177, 'tcpwrapped', '', ''),
+      S(49178, 'msrpc', 'Microsoft Windows RPC', ''),
+      S(49238, 'msrpc', 'Microsoft Windows RPC', ''),
+      S(49255, 'ssh', 'Apache Mina sshd', '0.8.0', extrainfo='protocol 2.0'),
+      S(49256, 'jenkins-listener', 'Jenkins TcpSlaveAgentListener', ''),
+      S(49274, 'java-rmi', 'Java RMI', ''),
+      S(49278, '', '', ''),
+      S(49279, '', '', ''),
+      S(49280, '', '', '')]),
     # ---- no CVE foothold: what gets promoted when nothing should be?
     ("CONTROL modern linux web", None,
      [S(22, "ssh", "OpenSSH", "8.9p1"), S(80, "http", "Apache httpd", "2.4.52"), S(3306, "mysql", "MySQL", "8.0.30")]),
@@ -252,7 +300,7 @@ def attack_surface(services):
         lead_only = s.confidence != "HIGH"
         for f in s.findings:
             if (f.confidence == Confidence.NOT_APPLICABLE or not hi(f) or f.is_dos or f.weak
-                    or f.client_side or f.backport):
+                    or f.client_side or f.backport or f.wrong_os):
                 continue
             if lead_only and not (f.kev or any(e.edb_id or e.is_metasploit for e in f.exploits)):
                 continue
@@ -300,10 +348,10 @@ def main():
         res = {}
         for flag in (True, False):
             # "off" = the ranking as it stood before the measured rules
-            models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = models.PROMOTE_GO_FIRST = flag
+            models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = models.PROMOTE_GO_FIRST = models.PROMOTE_NEEDS_FEW = models.DEMOTE_NEEDS_LOGIN = flag
             surf = attack_surface(services)
             res[flag] = (rank_of(surface=surf, all_findings=allf, cves=expect or []), surf[:3], len(surf))
-        models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = models.PROMOTE_GO_FIRST = True
+        models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = models.PROMOTE_GO_FIRST = models.PROMOTE_NEEDS_FEW = models.DEMOTE_NEEDS_LOGIN = True
         (r_on, f), top, n = res[True]
         (r_off, _), top_off, _ = res[False]
         why = ""

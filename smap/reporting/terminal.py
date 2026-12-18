@@ -112,7 +112,7 @@ def _say(c: Console, markup: str, indent: int = 4) -> None:
 def _off_by_default(f) -> bool:
     """Rows the default view leaves out (-v shows them): no affected versions
     in NVD, DoS, a client-side bug, a distro package's probable backport."""
-    return bool(f.weak or f.is_dos or f.client_side or f.backport)
+    return bool(f.weak or f.is_dos or f.client_side or f.backport or f.wrong_os)
 
 
 _TRACKER = {"Ubuntu": "https://ubuntu.com/security/{cve}",
@@ -655,7 +655,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                     continue
                 # a client-side bug cannot be reached by attacking this port, and
                 # a distro package's version-only match is probably backported
-                if not verbose and (f.client_side or f.backport):
+                if not verbose and (f.client_side or f.backport or f.wrong_os):
                     continue
                 if not verbose and not _hi_sev(f):
                     continue

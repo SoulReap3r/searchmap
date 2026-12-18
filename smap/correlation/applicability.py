@@ -269,6 +269,7 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "", any_vendor: bool
     met = nvd.metric(cve_raw)
     f.cvss_score, f.cvss_severity = met["score"], met["severity"]
     f.cvss_vector, f.cvss_version = met["vector"], met["version"]
+    f.no_auth_any = nvd.no_auth_anywhere(cve_raw)
     f.kev, f.kev_date = nvd.kev_inline(cve_raw)
     f.cwe = nvd.cwes(cve_raw)
     f.published = cve_raw.get("published", "")[:10]

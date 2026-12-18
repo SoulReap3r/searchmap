@@ -37,6 +37,24 @@ def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+
+def _note_text(line: str):
+    """A live scan line, coloured by what it says: done green, warning
+    yellow, a found port cyan."""
+    from rich.text import Text
+    style = {"[✓]": "green", "[!]": "yellow", "[+]": "cyan"}.get(line[:3], "")
+    return Text(line, style=style)
+
+
+def _status(msg: str):
+    """A live spinner line on stderr while a slow stage runs; nothing when
+    stderr is not a terminal (piped or saved output stays clean)."""
+    from contextlib import nullcontext
+    if not sys.stderr.isatty():
+        return nullcontext(None)
+    from rich.console import Console
+    return Console(stderr=True).status(msg, spinner="dots")
+
 def split_host_port(target: str) -> tuple[str, str | None]:
     """Accept 'host:port' (e.g. 192.168.1.5:8443) and split it. Leaves CIDRs,
     bare hosts, and anything with multiple colons (IPv6) untouched."""
@@ -90,6 +108,8 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("--cve", action="store_true", help="add nmap vuln/vulners NSE")
     p.add_argument("--deep-enum", action="store_true", help="include credentialed enum steps")
     p.add_argument("--no-fp", action="store_true", help="skip active web fingerprinting")
+    p.add_argument("--single-pass", action="store_true",
+                   help="one nmap -sV -p- pass instead of the fast sweep then -sV per host")
     p.add_argument("--no-udp", action="store_true",
                    help="skip the default UDP 161 check (one SNMP GET, community 'public', no root needed)")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="PORT=PRODUCT VERSION",
@@ -157,9 +177,19 @@ def cmd_scan(argv: list[str]) -> int:
         fd, xml = tempfile.mkstemp(prefix="searchmap_", suffix=".xml")
         os.close(fd)   # unique per run: concurrent scans never clobber each other
         scope = f"port {ports}" if ports else (f"top {a.top} ports - can miss services" if a.top else "all 65535 ports, -p-")
-        print(f"[*] nmap -sV{' + NSE vuln' if use_cve else ''} ({scope}) on {len(targets)} target(s)"
+        how = ("nmap -sV" if (ports or a.single_pass)
+               else "nmap fast sweep (--min-rate 1000), then -sV per host")
+        print(f"[*] {how}{' + NSE vuln' if use_cve else ''} ({scope}) on {targets[0] if len(targets) == 1 else str(len(targets)) + ' targets'}"
               f"{'' if a.verbose else ' — output hidden, -v to show'}", file=sys.stderr)
-        nmap.run(targets, xml, full=not a.top, top=a.top, cve=use_cve, ports=ports, quiet=not a.verbose)
+        with _status("nmap: starting") as st:
+            prog = (lambda msg: st.update(msg)) if st else None
+            note = (lambda line: st.console.print(_note_text(line), highlight=False)) if st else None
+            if ports or a.single_pass:
+                nmap.run(targets, xml, full=not a.top, top=a.top, cve=use_cve, ports=ports, quiet=not a.verbose,
+                         progress=prog, note=note)
+            else:
+                nmap.run_two_phase(targets, xml, cve=use_cve, top=a.top, quiet=not a.verbose,
+                                   progress=prog, note=note, workers=a.workers)
         result.hosts = nmap.ingest(xml)
         print(f"[i] nmap XML: {xml}", file=sys.stderr)
         sources.append("nmap")
@@ -227,7 +257,7 @@ def cmd_scan(argv: list[str]) -> int:
         webs = [s for s in services if web.is_web(s)]
         if webs:
             print(f"[*] fingerprinting {len(webs)} web service(s)", file=sys.stderr)
-            with ThreadPoolExecutor(max_workers=a.workers) as pool:
+            with _status(f"fingerprinting {len(webs)} web service(s)"), ThreadPoolExecutor(max_workers=a.workers) as pool:
                 list(pool.map(web.fingerprint, webs))
             sources.append("active-fingerprint")
 
@@ -240,11 +270,15 @@ def cmd_scan(argv: list[str]) -> int:
           f"{' (offline cache)' if a.offline else ''}", file=sys.stderr)
     from .protocols import registry
     engine.share_versions(services)
-    for svc in services:
-        engine.enrich_service(svc, offline=a.offline, include_not_applicable=a.show_all)
-        recommend.for_service(svc)
-        svc.enum_steps = registry.build_steps(svc, has_creds=a.deep_enum,
-                                              lab=(a.profile == "lab"))
+    with _status("correlating") as st:
+        for i, svc in enumerate(services, 1):
+            if st:
+                st.update(f"correlating {i}/{len(services)}: {svc.host_ip} {svc.port}/{svc.proto} "
+                          f"{(svc.product or svc.name)[:40]}")
+            engine.enrich_service(svc, offline=a.offline, include_not_applicable=a.show_all)
+            recommend.for_service(svc)
+            svc.enum_steps = registry.build_steps(svc, has_creds=a.deep_enum,
+                                                  lab=(a.profile == "lab"))
     for src in ("NVD", "CISA-KEV", "Exploit-DB"):
         sources.append(src)
 

@@ -67,6 +67,18 @@ def _split_name_version(text: str) -> tuple[str, str]:
     return (m.group(1).strip(" -/"), m.group(2)) if m else (text, "")
 
 
+_SERVER_PAGE_WORDS = {"windows", "server", "default", "web", "page", "welcome", "ubuntu", "debian",
+                      "centos", "apache2", "it", "works", "test"}
+
+
+def names_only_the_server(svc: Service, product: str) -> bool:
+    """'IIS Windows' on IIS, 'Apache2 Default Page' on Apache: the server's own
+    default page, not an application running on it."""
+    own = set(re.findall(r"[a-z0-9]+", (svc.product or "").lower())) | _SERVER_PAGE_WORDS
+    words = set(re.findall(r"[a-z0-9]+", (product or "").lower()))
+    return bool(words) and words <= own
+
+
 def add_app(svc: Service, product: str, version: str, source: str) -> None:
     product = (product or "").strip()
     if not product or len(product) < 3 or product.lower() in _STOP:
@@ -74,6 +86,8 @@ def add_app(svc: Service, product: str, version: str, source: str) -> None:
     mine = (svc.product or "").lower()
     if product.lower() in mine or (mine and mine in product.lower()):
         return                                   # that is the port's own product
+    if names_only_the_server(svc, product):
+        return                                   # 'IIS Windows': the server's default page
     for a in svc.apps:
         if a["product"].lower() == product.lower():
             if version and not a["version"]:
@@ -93,7 +107,8 @@ def title_candidates(title: str) -> list[tuple[str, str]]:
     for chunk in re.split(r"\s*[|–—·»:\[\]]\s*|\s+-\s+", title):
         name, ver = _split_name_version(chunk)
         low = name.lower().strip()
-        if not low or low in _STOP or len(name.split()) > 3 or not re.search(r"[A-Za-z]{3}", name):
+        if (not low or low in _STOP or len(name.split()) > 3 or not re.search(r"[A-Za-z]{3}", name)
+                or re.match(r"^[1-5]\d\d\b", low)):         # an HTTP status page: "503 Service Unavailable"
             continue
         out.append((name, ver))
     return out[:4]
