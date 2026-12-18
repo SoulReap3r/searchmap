@@ -389,6 +389,10 @@ def search_term(product: str) -> str:
     if fk:
         return " ".join(fk[0])
     toks = _tokens(product or "")
+    # the creds came from the umbrella tier: search that vendor ("apache"), not "httpd"
+    gk = [k for k in _feed_index() if _umbrella(k) and _has(toks, k)]
+    if gk:
+        return " ".join(gk[0])
     return next((t for t in toks if t not in _FEED_SKIP), toks[0] if toks else "")
 
 

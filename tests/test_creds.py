@@ -124,7 +124,9 @@ def test_curated_matches_whole_words_only():
 def test_search_term_skips_umbrella_vendor(tmp_path, monkeypatch):
     _with_feed(tmp_path, monkeypatch)
     assert creds.lookup_cmd("Apache Solr") == 'searchmap creds "apache solr"'
-    assert creds.lookup_cmd("Apache Struts 2") == "searchmap creds struts"
+    # Struts has no creds of its own; the port shows the Apache rows, so the hint does too
+    assert creds.lookup_cmd("Apache Struts 2") == "searchmap creds apache"
+    assert creds.lookup_cmd("Werkzeug httpd") == "searchmap creds werkzeug"
 
 
 def test_falls_back_to_creds_cli_db(tmp_path, monkeypatch):
@@ -262,3 +264,9 @@ def test_open_filtered_snmp_is_kept_as_unconfirmed(tmp_path):
     engine.enrich_service(snmp, offline=True)
     assert snmp.default_creds == [":public", ":private"]
     assert any("onesixtyone" in st.command for st in registry.build_steps(snmp))
+
+
+def test_hint_for_generic_creds_names_the_vendor(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
+    assert creds.lookup_cmd("Apache httpd") == "searchmap creds apache"
+    assert creds.lookup_cmd("nginx") == "searchmap creds nginx"
