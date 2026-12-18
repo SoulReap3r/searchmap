@@ -287,7 +287,7 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
                    else f"  [dim]· curated + {_creds.FEED_SOURCE} feed[/]" if "+" in src
                    else f"  [dim]· generic vendor/protocol defaults ({_creds.FEED_SOURCE})[/]"
                    if src == _creds.GENERIC_SOURCE else "")
-                + f"  [dim]· more: {_creds.lookup_cmd(svc.product or svc.name)}[/]")
+                + f"  [dim]· more: {_creds.lookup_cmd(_creds.hint_subject(svc.product, svc.name, tuple(a["product"] for a in svc.apps if not a.get("client"))))}[/]")
     else:
         from ..intelligence import creds as _creds
         c.print(f"    [dim]creds     {_creds.no_creds_reason(svc.product or svc.name)}[/]")

@@ -89,7 +89,8 @@ def title_candidates(title: str) -> list[tuple[str, str]]:
     if not title or _NO_TITLE.search(title):
         return []
     out = []
-    for chunk in re.split(r"\s*[|–—·»:]\s*|\s+-\s+", title):
+    # "Dashboard [Jenkins]": Jenkins puts its own name in brackets on every page
+    for chunk in re.split(r"\s*[|–—·»:\[\]]\s*|\s+-\s+", title):
         name, ver = _split_name_version(chunk)
         low = name.lower().strip()
         if not low or low in _STOP or len(name.split()) > 3 or not re.search(r"[A-Za-z]{3}", name):

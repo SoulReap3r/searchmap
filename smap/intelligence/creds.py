@@ -83,6 +83,9 @@ BUILTIN: dict[str, list[str]] = {
     "netbios-ssn":             [":", "guest:"],
     "samba":                   [":", "guest:"],
     "ldap":                    [":"],                     # anonymous bind
+    "ldapssl":                 [":"],                     # nmap's names for 636 / 3268 / 3269
+    "globalcatldap":           [":"],
+    "globalcatldapssl":        [":"],
     "ftp":                     ["anonymous:", "ftp:ftp"],
     "ftpd":                    ["anonymous:", "ftp:ftp"],   # Microsoft / Pure-FTPd / FileZilla ftpd
     "vsftpd":                  ["anonymous:", "ftp:ftp"],
@@ -387,6 +390,15 @@ def search_term(product: str) -> str:
         return " ".join(fk[0])
     toks = _tokens(product or "")
     return next((t for t in toks if t not in _FEED_SKIP), toks[0] if toks else "")
+
+
+def hint_subject(product: str, name: str = "", apps: tuple[str, ...] = ()) -> str:
+    """What the "more:" hint should search for: the app on the port that has
+    creds (ManageEngine behind an Apache banner), else the banner, else the name."""
+    for app in apps:
+        if defaults_for(app) or feed_defaults(app):
+            return app
+    return product or name
 
 
 def lookup_cmd(product: str) -> str:

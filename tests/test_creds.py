@@ -222,3 +222,21 @@ def test_oracle_db_creds_stay_on_the_database():
     assert "scott:tiger" not in creds.defaults_for("Oracle GlassFish")
     assert "scott:tiger" not in creds.defaults_for("Oracle WebLogic Server")
     assert creds.defaults_for("Oracle GlassFish")[0] == "admin:"
+
+
+def test_jenkins_page_title_names_the_app():
+    from smap.fingerprint.apps import title_candidates
+    assert ("Jenkins", "") in title_candidates("Dashboard [Jenkins]")
+    assert ("Jenkins", "") in title_candidates("Sign in [Jenkins]")
+
+
+def test_anonymous_bind_on_every_ldap_port():
+    for name in ("ldap", "ldapssl", "globalcatLDAP", "globalcatLDAPssl"):
+        assert creds.for_service("", name)[0] == [":"], name
+
+
+def test_hint_points_at_the_app_that_has_creds(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
+    subj = creds.hint_subject("Apache httpd", "http", ("ManageEngine Desktop Central",))
+    assert creds.lookup_cmd(subj) == "searchmap creds manageengine"
+    assert creds.hint_subject("Apache httpd", "http", ("Access The Event",)) == "Apache httpd"
