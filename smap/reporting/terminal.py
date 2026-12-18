@@ -437,6 +437,46 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
 _CONF_RANK = {"CONFIRMED": 0, "PROBABLE": 1, "POSSIBLE": 2, "UNKNOWN": 3}
 
 
+def _creds_tier(svc: Service) -> int:
+    src = svc.default_creds_source
+    if svc.creds_tested:
+        return 0                                  # answered / tested valid
+    if "curated" in src:
+        return 1
+    if src == "defaultcreds":
+        return 2
+    return 3                                      # generic umbrella rows
+
+
+def _creds_block(c: Console, h, max_rows: int = 8) -> None:
+    """Per host: which ports have creds to try, strongest first, so the
+    "work credentials next" advice has the list right under it."""
+    svcs = [s for s in h.services if s.default_creds or s.creds_tested]
+    if not svcs:
+        return
+    svcs.sort(key=lambda s: (_creds_tier(s), s.port))
+    specific = [s for s in svcs if _creds_tier(s) < 3]
+    generic = [s for s in svcs if _creds_tier(s) == 3]
+    c.print("    [bold red]CREDS TO TRY[/]  [dim]known defaults first, broad vendor lists last · full list per port above[/]")
+    for s in specific[:max_rows]:
+        port = f"{s.port}{'/udp' if s.proto == 'udp' else ''}"
+        label = (f"{s.product} {s.version}".strip() or s.name)[:24]
+        if s.creds_tested:
+            what = "[bold green]VALID[/] [green]" + ", ".join(x.split("  ")[0] for x in s.creds_tested[:2]) + "[/]"
+        else:
+            shown = ", ".join(_fmt_cred(x) for x in s.default_creds[:3])
+            more = len(s.default_creds) - 3
+            what = f"[red]{shown}[/]" + (f" [dim]+{more}[/]" if more > 0 else "")
+        tail = " [yellow](unconfirmed)[/]" if s.state != "open" else ""
+        c.print(f"      [cyan]{port:<9}[/] {label:<24} {what}{tail}")
+    if len(specific) > max_rows:
+        c.print(f"      [dim]+{len(specific) - max_rows} more port(s) with creds above[/]")
+    if generic:
+        where = ", ".join(f"{s.port} {(s.product or s.name)[:18]}" for s in generic[:5])
+        c.print(f"      [dim]long shots (generic vendor lists): {where}"
+                f"{' …' if len(generic) > 5 else ''}[/]")
+
+
 def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool = False) -> None:
     c.print("\n\n")
     title = "ATTACK SURFACE — start here (ranked per host)"
@@ -503,6 +543,10 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                  for h in result.hosts for s in h.services if s.exploits or s.enum_steps]
         c.print("  [dim]no version-matched CVEs — work enumeration on:[/] " + ", ".join(leads[:10])
                 if leads else "  [dim]no high-signal findings — work the enumeration steps above[/]")
+        for h in result.hosts:
+            if any(s.default_creds or s.creds_tested for s in h.services):
+                c.print(f"\n  [bold cyan]{h.ip}[/]")
+                _creds_block(c, h)
         c.print()
         return
 
@@ -510,6 +554,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         if not finds:
             svcs = ", ".join(f"{s.port}/{s.name}" for s in h.services)
             c.print(f"\n  [bold cyan]{h.ip}[/]  [dim]— no version-matched CVEs; enumerate {svcs}[/]")
+            _creds_block(c, h)
             continue
         top = finds[0]
         c.print(f"\n  [bold cyan]{h.ip}[/]  [dim]top: {top.cve_id} "
@@ -549,6 +594,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
             c.print("    [yellow]work misconfiguration and credentials next[/] - the NEXT STEPS under each port.")
         if len(finds) > per_host:
             c.print(f"    [dim]… +{len(finds)-per_host} more on this host (-v / --format html)[/]")
+        _creds_block(c, h)
     if dos_hidden:
         c.print(f"\n  [dim]{dos_hidden} DoS-only finding(s) left out - no shell in them and off-limits on the exam (-v lists them last)[/]")
     _key(c)
