@@ -270,3 +270,19 @@ def test_hint_for_generic_creds_names_the_vendor(tmp_path, monkeypatch):
     _with_feed(tmp_path, monkeypatch)
     assert creds.lookup_cmd("Apache httpd") == "searchmap creds apache"
     assert creds.lookup_cmd("nginx") == "searchmap creds nginx"
+
+
+def test_feed_tables_are_safe_to_load_from_many_threads(tmp_path, monkeypatch):
+    # correlation runs services in threads; a half-built table read as "no creds"
+    import threading
+    _with_feed(tmp_path, monkeypatch)
+    results, start = [], threading.Barrier(16)
+    def go():
+        start.wait()
+        results.append(creds.lookup("Microsoft IIS httpd"))
+    ts_ = [threading.Thread(target=go) for _ in range(16)]
+    for t_ in ts_:
+        t_.start()
+    for t_ in ts_:
+        t_.join()
+    assert len({tuple(r[0]) for r in results}) == 1 and results[0][0]

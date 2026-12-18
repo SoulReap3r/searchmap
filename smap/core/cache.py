@@ -4,6 +4,7 @@ served from here until they expire, and `--offline` serves them past expiry."""
 from __future__ import annotations
 import hashlib
 import json
+import threading
 import os
 import time
 from pathlib import Path
@@ -38,7 +39,10 @@ def get(namespace: str, ident: str, ttl: int, *, offline: bool = False) -> Optio
 def put(namespace: str, ident: str, data: Any) -> None:
     p = _key(namespace, ident)
     try:
-        p.write_text(json.dumps({"_stored": time.time(), "_id": ident, "data": data}))
+        # atomic: threads read the cache while others write it
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps({"_stored": time.time(), "_id": ident, "data": data}))
+        os.replace(tmp, p)
     except OSError:
         pass
 

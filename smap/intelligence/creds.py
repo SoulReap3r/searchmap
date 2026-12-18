@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from typing import Optional
 
 from ..core import cache, http
@@ -182,31 +183,42 @@ def _read_rows(path: str) -> list[tuple[str, str, str]]:
 
 _ROWS: Optional[list[tuple[str, str, str]]] = None
 _FEED: Optional[dict[tuple[str, ...], list[str]]] = None
+# correlation runs services in threads: each table is built whole, then
+# published, so no thread reads a half-filled one ("none known" on 5985 while
+# the same HTTPAPI on 47001 got its creds)
+_LOAD_LOCK = threading.RLock()
 
 
 def feed_rows() -> list[tuple[str, str, str]]:
     """Every fallback row as (vendor, user, password), blanks already ''."""
     global _ROWS
     if _ROWS is None:
-        loc = feed_location()
-        _ROWS = _read_rows(loc) if loc else []
+        with _LOAD_LOCK:
+            if _ROWS is None:
+                loc = feed_location()
+                _ROWS = _read_rows(loc) if loc else []
     return _ROWS
 
 
 def _feed_index() -> dict[tuple[str, ...], list[str]]:
     """Vendor tokens (the '(web)' / '(ssh)' suffix dropped) -> 'user:pass' list."""
     global _FEED
-    if _FEED is None:
-        _FEED = {}
+    if _FEED is not None:
+        return _FEED
+    with _LOAD_LOCK:
+        if _FEED is not None:
+            return _FEED
+        feed: dict[tuple[str, ...], list[str]] = {}
         for vendor, user, pw in feed_rows():
             key = _tokens(re.sub(r"\(.*?\)", " ", vendor))
             if not key:
                 continue
             if user.lower() in _FEED_PLACEHOLDERS or pw.lower() in _FEED_PLACEHOLDERS:
                 continue
-            lst = _FEED.setdefault(key, [])
+            lst = feed.setdefault(key, [])
             if f"{user}:{pw}" not in lst:
                 lst.append(f"{user}:{pw}")
+        _FEED = feed
     return _FEED
 
 
@@ -218,9 +230,12 @@ def _by_commonness(creds: list[str]) -> list[str]:
     long generic list leads with public/admin:admin, not the alphabet."""
     global _RANK
     if _RANK is None:
-        _RANK = {}
-        for _, u, p in feed_rows():
-            _RANK[f"{u}:{p}"] = _RANK.get(f"{u}:{p}", 0) + 1
+        with _LOAD_LOCK:
+            if _RANK is None:
+                rank: dict[str, int] = {}
+                for _, u, p in feed_rows():
+                    rank[f"{u}:{p}"] = rank.get(f"{u}:{p}", 0) + 1
+                _RANK = rank
     return sorted(creds, key=lambda c: -_RANK.get(c, 0))
 
 
