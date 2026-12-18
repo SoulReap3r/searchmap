@@ -150,6 +150,9 @@ def cmd_scan(argv: list[str]) -> int:
     sources: list[str] = []
 
     # stage 1 — discovery
+    import time as _time
+    T: dict = {}
+    t_run = _time.time()
     if a.xml:
         print(f"[*] ingesting {a.xml}", file=sys.stderr)
         result.hosts = nmap.ingest(a.xml)
@@ -189,11 +192,14 @@ def cmd_scan(argv: list[str]) -> int:
                          progress=prog, note=note)
             else:
                 nmap.run_two_phase(targets, xml, cve=use_cve, top=a.top, quiet=not a.verbose,
-                                   progress=prog, note=note, workers=a.workers)
+                                   progress=prog, note=note, workers=a.workers, timings=T)
         result.hosts = nmap.ingest(xml)
         print(f"[i] nmap XML: {xml}", file=sys.stderr)
         sources.append("nmap")
 
+    if "sweep" not in T and not a.xml:
+        T["nmap"] = _time.time() - t_run
+    t0 = _time.time()
     # stage 1c — UDP 161: the TCP scan never sees SNMP, so check it by default
     if not a.no_udp and policy.allows("snmp_probe"):
         from .discovery import snmp
@@ -210,6 +216,8 @@ def cmd_scan(argv: list[str]) -> int:
                     h.services.append(svc)
             sources.append("snmp-check")
 
+    T["snmp"] = _time.time() - t0
+    t0 = _time.time()
     # stage 1d — Samba that -sV only ranged ("3.X - 4.X"): smb-os-discovery
     # (safe) names the exact version; a saved scan may already carry it
     for h in result.hosts:
@@ -252,6 +260,8 @@ def cmd_scan(argv: list[str]) -> int:
             if port.strip().isdigit() and s_.port == int(port):
                 _apps.add_app(s_, " ".join(toks), ver, "operator --app")
 
+    T["samba"] = _time.time() - t0
+    t0 = _time.time()
     # stage 2 — active fingerprint
     if not a.no_fp and policy.allows("active_fingerprint"):
         webs = [s for s in services if web.is_web(s)]
@@ -265,6 +275,8 @@ def cmd_scan(argv: list[str]) -> int:
     for line in apply_overrides(services, a.overrides):
         print(line, file=sys.stderr)
 
+    T["fingerprint"] = _time.time() - t0
+    t0 = _time.time()
     # stage 3 — intelligence
     print(f"[*] correlating CVEs/exploits via NVD+KEV+Exploit-DB"
           f"{' (offline cache)' if a.offline else ''}", file=sys.stderr)
@@ -281,6 +293,7 @@ def cmd_scan(argv: list[str]) -> int:
                                                   lab=(a.profile == "lab"))
     for src in ("NVD", "CISA-KEV", "Exploit-DB"):
         sources.append(src)
+    T["correlate"] = _time.time() - t0
 
     # optional lab-only stage — actively test default creds (wraps changeme)
     if a.creds_test:
@@ -305,6 +318,11 @@ def cmd_scan(argv: list[str]) -> int:
     if a.output and out is not None:
         open(a.output, "w").write(out)
         print(f"[+] report written to {a.output}", file=sys.stderr)
+    # debug timer: where the minutes went, one line on stderr
+    total = _time.time() - t_run
+    fmt = lambda x: f"{int(x) // 60}:{int(x) % 60:02d}" if x >= 60 else f"{x:.0f}s"
+    parts = [f"{k} {fmt(v)}" for k, v in T.items() if v >= 0.5]
+    print(f"[t] {' · '.join(parts)} · total {fmt(total)}", file=sys.stderr)
     return 0
 
 

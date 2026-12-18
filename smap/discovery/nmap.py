@@ -111,11 +111,12 @@ def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
 
 def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, top: int | None = None,
                   timeout: int = 1800, rate: int = 0, workers: int = 4, quiet: bool = True,
-                  progress=None, note=None) -> str:
+                  progress=None, note=None, timings: dict | None = None) -> str:
     """Port sweep (-p-, nmap's adaptive -T4 timing) over the live hosts, then -sV on each
     live host's open ports only, hosts in parallel: a slow host delays only
     itself. Writes one merged nmap XML to *xml_out*, like run()."""
     import tempfile
+    import threading
     import time
     from concurrent.futures import ThreadPoolExecutor
     import xml.etree.ElementTree as StdET
@@ -126,6 +127,7 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
     # that ignores discovery (no ping on lab boxes) is swept with -Pn instead.
     if progress:
         progress("nmap: host discovery")
+    t_disc = time.time()
     ping = os.path.join(work, "ping.xml")
     try:
         subprocess.run(["nmap", "-sn", "-n", "-T4", "-oX", ping] + targets, timeout=300, check=False,
@@ -133,6 +135,8 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
     except (subprocess.TimeoutExpired, KeyboardInterrupt):
         pass
     up = [h.ip for h in ingest(ping)]
+    if timings is not None:
+        timings["discovery"] = time.time() - t_disc
     single = len(targets) == 1 and not re.search(r"[-/,*]", targets[0])
     if up:
         if note:
@@ -146,24 +150,50 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
         if note:
             note("[!] no host answered discovery")
         sweep_targets = []
-    sweep = os.path.join(work, "sweep.xml")
-    # No --min-rate by default: on the OSCP VPN a forced 1000 pps lost
-    # 22/135/139/445 on one run of the same hosts that found them on the
-    # last. nmap's own -T4 timing backs off when it sees loss.
-    cmd = ["nmap", "--open", "-T4", "-n", "-Pn", "-oX", sweep] + (["--min-rate", str(rate)] if rate else [])
-    cmd += ["--top-ports", str(top)] if top else ["-p-"]
-    cmd += sweep_targets
-    if not sweep_targets:
-        cmd = []
-    if cmd and quiet and progress:
-        _run_with_progress(cmd[:1] + ["-v", "--stats-every", "5s"] + cmd[1:], timeout, progress, note)
-    elif cmd:
-        try:
-            subprocess.run(cmd, timeout=timeout, check=False,
-                           stdout=subprocess.DEVNULL if quiet else None, stderr=subprocess.DEVNULL if quiet else None)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
-            pass
-    found = {h.ip: sorted({s.port for s in h.services if s.proto == "tcp"}) for h in ingest(sweep)} if cmd else {}
+    # one sweep process per live host, in parallel: hosts in one nmap share its
+    # timing, so a lossy host slowed the others (1 host 1 min, 2 hosts 6)
+    t_sweep = time.time()
+    per: dict = {}
+    lock = threading.Lock()
+
+    def show() -> None:
+        e = int(time.time() - t_sweep)
+        bits = []
+        for ip in sweep_targets:
+            m = re.search(r"(\d+)%", per.get(ip, ""))
+            bits.append(f"{ip} {'done' if per.get(ip) == 'done' else (m.group(1) + '%' if m else '...')}")
+        progress(f"nmap: port sweep · {' · '.join(bits)} · {e // 60}:{e % 60:02d} elapsed")
+
+    def sweep_one(ip: str) -> str:
+        out = os.path.join(work, f"sweep-{ip.replace(':', '_')}.xml")
+        c = ["nmap", "--open", "-T4", "-n", "-Pn", "-oX", out] + (["--min-rate", str(rate)] if rate else [])
+        c += (["--top-ports", str(top)] if top else ["-p-"]) + [ip]
+        if quiet and progress:
+            def mine(msg: str, ip=ip) -> None:
+                with lock:
+                    per[ip] = msg
+                    show()
+            _run_with_progress(c[:1] + ["-v", "--stats-every", "5s"] + c[1:], timeout, mine, note)
+        else:
+            try:
+                subprocess.run(c, timeout=timeout, check=False, stdout=subprocess.DEVNULL if quiet else None,
+                               stderr=subprocess.DEVNULL if quiet else None)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                pass
+        with lock:
+            per[ip] = "done"
+        return out
+
+    sweeps = []
+    if sweep_targets:
+        with ThreadPoolExecutor(max_workers=max(1, min(6, len(sweep_targets)))) as pool:
+            sweeps = list(pool.map(sweep_one, sweep_targets))
+    if timings is not None:
+        timings["sweep"] = time.time() - t_sweep
+    found = {}
+    for path in sweeps:
+        for h in ingest(path):
+            found[h.ip] = sorted({s.port for s in h.services if s.proto == "tcp"})
     found = {ip: ports for ip, ports in found.items() if ports}
     done = [0]
     running: dict = {}
@@ -202,11 +232,14 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
 
     if progress:
         progress(f"nmap: version scan on {len(found)} host(s), {sum(map(len, found.values()))} port(s)")
+    t_ver = time.time()
     try:
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(found) or 1))) as pool:
             outs = list(pool.map(versions, list(found)))
     finally:
         stop.set()
+    if timings is not None:
+        timings["version"] = time.time() - t_ver
     # merge: one nmaprun document holding every host, so --xml reuse still works
     merged = None
     for path in outs:
