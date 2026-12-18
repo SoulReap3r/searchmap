@@ -4,6 +4,7 @@
     searchmap <target> --cve           + nmap vuln NSE
     searchmap <target> --deep-enum     + credentialed enum suggestions
     searchmap <target> --profile lab   enable lab-only engines
+    searchmap <target> --no-udp        skip the default UDP 161 SNMP check
     searchmap --xml scan.xml           ingest an existing nmap -oX
     searchmap <target> -p 80 8000      scan only these ports (target goes before -p)
     searchmap --xml scan.xml --html    also save searchmap-<target>.html and open it
@@ -89,6 +90,8 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("--cve", action="store_true", help="add nmap vuln/vulners NSE")
     p.add_argument("--deep-enum", action="store_true", help="include credentialed enum steps")
     p.add_argument("--no-fp", action="store_true", help="skip active web fingerprinting")
+    p.add_argument("--no-udp", action="store_true",
+                   help="skip the default UDP 161 check (one SNMP GET, community 'public', no root needed)")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="PORT=PRODUCT VERSION",
                    help="you know what a port really runs: override nmap and re-check against that "
                         "(e.g. --set 53='NSD 4.1.10', --set 10.0.0.5:4506='SaltStack Salt 3000.1'). Repeatable")
@@ -160,6 +163,22 @@ def cmd_scan(argv: list[str]) -> int:
         result.hosts = nmap.ingest(xml)
         print(f"[i] nmap XML: {xml}", file=sys.stderr)
         sources.append("nmap")
+
+    # stage 1c — UDP 161: the TCP scan never sees SNMP, so check it by default
+    if not a.no_udp and policy.allows("snmp_probe"):
+        from .discovery import snmp
+        todo = [h for h in result.hosts
+                if not any(s.proto == "udp" and s.port == 161 for s in h.services)]
+        if todo:
+            print(f"[*] SNMP check: UDP 161 on {len(todo)} host(s), community 'public'", file=sys.stderr)
+            with ThreadPoolExecutor(max_workers=a.workers) as pool:
+                verdicts = list(pool.map(lambda h: snmp.probe(h.ip), todo))
+            for h, (state, descr) in zip(todo, verdicts):
+                print(f"[i] {h.ip} udp/161: {state}" + (f" - {descr[:70]}" if descr else ""), file=sys.stderr)
+                svc = snmp.to_service(h.ip, state, descr)
+                if svc:
+                    h.services.append(svc)
+            sources.append("snmp-check")
 
     if a.nxc:
         from .discovery import nxc as nxc_out
