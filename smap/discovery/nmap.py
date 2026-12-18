@@ -111,10 +111,13 @@ def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
 
 def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, top: int | None = None,
                   timeout: int = 1800, rate: int = 0, workers: int = 4, quiet: bool = True,
-                  progress=None, note=None, timings: dict | None = None, quick: bool = False) -> str:
+                  progress=None, note=None, timings: dict | None = None, quick: bool = False,
+                  on_host=None) -> str:
     """Port sweep (-p-, nmap's adaptive -T4 timing) over the live hosts, then -sV on each
     live host's open ports only, hosts in parallel: a slow host delays only
-    itself. Writes one merged nmap XML to *xml_out*, like run()."""
+    itself. Writes one merged nmap XML to *xml_out*, like run(). *on_host(ip,
+    xml)* is called as each host's -sV finishes, from that host's thread, so
+    its results can be used while the others are still being scanned."""
     import tempfile
     import threading
     import time
@@ -205,10 +208,20 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
             pass
         done[0] += 1
         running.pop(ip, None)
+        finished = _xml_complete(out)
         if note:
-            note(f"[✓] {ip:<16} version scan done in {time.time() - t0:.0f}s ({len(found[ip])} port(s))")
+            note(f"[✓] {ip:<16} version scan done in {time.time() - t0:.0f}s ({len(found[ip])} port(s))"
+                 if finished else
+                 f"[!] {ip:<16} version scan stopped after {time.time() - t0:.0f}s (timeout or Ctrl-C): "
+                 f"its {len(found[ip])} port(s) are left out")
         if progress:
             progress(f"nmap: version scan · {done[0]}/{len(found)} host(s) done")
+        if on_host and finished:
+            try:
+                on_host(ip, out)
+            except Exception as e:      # the scan of the other hosts goes on
+                if note:
+                    note(f"[!] {ip}: could not hand over its results ({e})")
         return out
 
     if progress:
@@ -237,6 +250,18 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
         merged = StdET.Element("nmaprun")
     StdET.ElementTree(merged).write(xml_out, encoding="unicode")
     return xml_out
+
+
+def _xml_complete(path: str) -> bool:
+    """nmap writes the closing </nmaprun> only when the scan ran to the end;
+    a killed or timed-out scan leaves the file cut short."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 256))
+            return b"</nmaprun>" in fh.read()
+    except OSError:
+        return False
 
 
 def _run_with_progress(cmd: list[str], timeout: int, progress, note=None) -> None:

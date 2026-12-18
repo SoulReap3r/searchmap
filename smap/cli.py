@@ -66,10 +66,12 @@ def split_host_port(target: str) -> tuple[str, str | None]:
     return target, None
 
 
-def apply_overrides(services, overrides: list[str]) -> list[str]:
+def apply_overrides(services, overrides: list[str], hits: set | None = None) -> list[str]:
     """--set PORT=PRODUCT VERSION (or IP:PORT=...). The trailing token is the
     version when it starts with a digit. Marks the service so the report says
-    the identity came from the operator, and clears any stale CPE."""
+    the identity came from the operator, and clears any stale CPE. With
+    *hits* (one host at a time), an override that matched is added to it and
+    misses are not logged: the caller reports what matched no host at the end."""
     import re
     log = []
     for ov in overrides:
@@ -77,15 +79,18 @@ def apply_overrides(services, overrides: list[str]) -> list[str]:
         what = what.strip()
         ip, _, port = where.strip().rpartition(":")
         if not port.isdigit() or not what:
-            log.append(f"[!] --set {ov!r} ignored: use PORT=PRODUCT VERSION")
+            if hits is None:
+                log.append(f"[!] --set {ov!r} ignored: use PORT=PRODUCT VERSION")
             continue
         toks = what.split()
         version = toks.pop() if len(toks) > 1 and re.match(r"\d", toks[-1]) else ""
         product = " ".join(toks)
-        hits = [s for s in services if s.port == int(port) and (not ip or s.host_ip == ip)]
-        if not hits:
+        matched = [s for s in services if s.port == int(port) and (not ip or s.host_ip == ip)]
+        if not matched and hits is None:
             log.append(f"[!] --set {ov!r}: no open port {port} in this scan")
-        for s in hits:
+        if matched and hits is not None:
+            hits.add(ov)
+        for s in matched:
             was = f"{s.product} {s.version}".strip() or s.name or "?"
             s.product, s.version, s.resolved_cpe = product, version, ""
             s.cpe_source = "operator --set"
@@ -144,23 +149,32 @@ def cmd_scan(argv: list[str]) -> int:
         p.error("a target or --xml is required")
 
     from .discovery import nmap
-    from .fingerprint import web
-    from .intelligence import engine
-    from .recommendations import recommend
     from .reporting import reports, terminal
 
     policy = Policy(a.profile)
     result = ScanResult(profile=a.profile, started=_now(), tool_version=__version__)
-    sources: list[str] = []
-
-    # stage 1 — discovery
-    import time as _time
     T: dict = {}
-    t_run = _time.time()
+    t_run = time.time()
+    if a.creds_test and a.profile != "lab":
+        print("[!] --creds-test is LAB ONLY — re-run with --profile lab", file=sys.stderr)
+    # The terminal report is printed one host at a time, each as soon as it
+    # is analysed: on a live scan the fast hosts are readable while the slow
+    # one is still being version-scanned. Other formats are written at the end.
+    stream = a.format == "terminal"
+    run = _Run(a, policy, result, terminal.make_console(a.no_color) if stream else None, terminal)
+    result.sources_used = run.planned_sources()
+    if a.nxc:
+        run.nxc_text = open(a.nxc, errors="replace").read()
+
+    # stage 1 — discovery; stages 1c-3 run per host as each one comes in
     if a.xml:
         print(f"[*] ingesting {a.xml}", file=sys.stderr)
-        result.hosts = nmap.ingest(a.xml)
-        sources.append("nmap-xml")
+        with _status("analysing") as st:
+            run.st = st
+            for h in nmap.ingest(a.xml):
+                run.submit(h)
+            run.wait()
+        T["analysis"] = time.time() - t_run
     else:
         ports = ",".join(x.strip(",") for x in a.ports if x.strip(",")) if a.ports else None
         targets = [a.target]
@@ -189,153 +203,310 @@ def cmd_scan(argv: list[str]) -> int:
         print(f"[*] {how}{' + NSE vuln' if use_cve else ''} ({scope}) on {targets[0] if len(targets) == 1 else str(len(targets)) + ' targets'}"
               f"{'' if a.verbose else ' — output hidden, -v to show'}", file=sys.stderr)
         with _status("nmap: starting") as st:
-            prog = (lambda msg: st.update(msg)) if st else None
-            note = (lambda line: st.console.print(_note_text(line), highlight=False)) if st else None
+            run.st = st
+            prog = run.progress if st else None
+            note = run.say if st else None
             if ports or a.single_pass:
                 nmap.run(targets, xml, full=not a.top, top=a.top, cve=use_cve, ports=ports, quiet=not a.verbose,
                          progress=prog, note=note)
+                T["nmap"] = time.time() - t_run
+                for h in nmap.ingest(xml):
+                    run.submit(h)
             else:
+                run.ordered = False          # print each host the moment it is ready
                 nmap.run_two_phase(targets, xml, cve=use_cve, top=a.top, quiet=not a.verbose,
-                                   progress=prog, note=note, workers=a.workers, timings=T, quick=a.quick)
-        result.hosts = nmap.ingest(xml)
+                                   progress=prog, note=note, workers=a.workers, timings=T, quick=a.quick,
+                                   on_host=lambda ip, path: [run.submit(h) for h in nmap.ingest(path)])
+            run.scan_done()
+            t_tail = time.time()
+            run.wait()
+            # the analysis that the scan could not hide: what came after the last -sV
+            T["after scan"] = time.time() - t_tail
         print(f"[i] nmap XML: {xml}", file=sys.stderr)
-        sources.append("nmap")
 
-    if "sweep" not in T and not a.xml:
-        T["nmap"] = _time.time() - t_run
-    t0 = _time.time()
-    # stage 1c — UDP 161: the TCP scan never sees SNMP, so check it by default
-    if not a.no_udp and policy.allows("snmp_probe"):
-        from .discovery import snmp
-        todo = [h for h in result.hosts
-                if not any(s.proto == "udp" and s.port == 161 for s in h.services)]
-        if todo:
-            print(f"[*] SNMP check: UDP 161 on {len(todo)} host(s), community 'public'", file=sys.stderr)
-            with ThreadPoolExecutor(max_workers=a.workers) as pool:
-                verdicts = list(pool.map(lambda h: snmp.probe(h.ip), todo))
-            for h, (state, descr) in zip(todo, verdicts):
-                print(f"[i] {h.ip} udp/161: {state}" + (f" - {descr[:70]}" if descr else ""), file=sys.stderr)
-                svc = snmp.to_service(h.ip, state, descr)
-                if svc:
-                    h.services.append(svc)
-            sources.append("snmp-check")
-
-    T["snmp"] = _time.time() - t0
-    t0 = _time.time()
-    # stage 1d — Samba that -sV only ranged ("3.X - 4.X"): smb-os-discovery
-    # (safe) names the exact version; a saved scan may already carry it
-    for h in result.hosts:
-        smbs = [s for s in h.services if nmap.samba_range(s)]
-        if not smbs:
-            continue
-        text = next((s.scripts.get("smb-os-discovery", "") for s in h.services if s.scripts.get("smb-os-discovery")), "")
-        if not text and not a.no_fp and policy.allows("nmap_service_scan"):
-            print(f"[*] Samba version: -sV gave a range on {h.ip}, asking smb-os-discovery", file=sys.stderr)
-            text = nmap.smb_os_discovery(h.ip, ",".join(str(s.port) for s in smbs))
-        ver = nmap.samba_version(text)
-        if ver:
-            print(f"[i] {h.ip} Samba {ver} (smb-os-discovery)", file=sys.stderr)
-            for s in smbs:
-                s.notes.append(f"version {ver} from nmap smb-os-discovery; -sV only gave '{s.version}'")
-                s.version = ver
-
+    result.hosts.sort(key=lambda h: _ip_key(h.ip))
+    result.sources_used = run.used_sources()
+    for line in apply_overrides([], [ov for ov in a.overrides if ov not in run.hits]):
+        print(line, file=sys.stderr)
     if a.nxc:
-        from .discovery import nxc as nxc_out
-        got = nxc_out.apply(result.hosts, open(a.nxc, errors="replace").read())
-        print(f"[*] nxc: {got} VULNERABLE verdict(s) read from {a.nxc}", file=sys.stderr)
+        print(f"[*] nxc: {run.nxc_n} VULNERABLE verdict(s) read from {a.nxc}", file=sys.stderr)
     services = result.all_services
     print(f"[*] {len(result.hosts)} host(s), {len(services)} open service(s)", file=sys.stderr)
     if not services and not a.xml:
         asked = f"port {ports}" if ports else "any port"
         print(f"[!] nothing open on {asked}. Check the port numbers, then the target: nmap reports a host as "
               f"down when it ignores ping, so try  nmap -Pn -p {ports or '-'} {a.target}", file=sys.stderr)
-
-    # stage 1b — evidence nmap already collected (-sC): page title, generator
-    from .fingerprint import apps as _apps
-    for s_ in services:
-        _apps.from_nmap_scripts(s_)
-        _apps.from_extrainfo(s_)
-    for ov in a.apps:
-        port, _, what = ov.partition("=")
-        toks = what.split()
-        import re as _re
-        ver = toks.pop() if len(toks) > 1 and _re.match(r"\d", toks[-1]) else ""
-        for s_ in services:
-            if port.strip().isdigit() and s_.port == int(port):
-                _apps.add_app(s_, " ".join(toks), ver, "operator --app")
-
-    T["samba"] = _time.time() - t0
-    t0 = _time.time()
-    # stage 2 — active fingerprint
-    if not a.no_fp and policy.allows("active_fingerprint"):
-        webs = [s for s in services if web.is_web(s)]
-        if webs:
-            print(f"[*] fingerprinting {len(webs)} web service(s)", file=sys.stderr)
-            with _status(f"fingerprinting {len(webs)} web service(s)"), ThreadPoolExecutor(max_workers=a.workers) as pool:
-                list(pool.map(web.fingerprint, webs))
-            sources.append("active-fingerprint")
-
-    # operator overrides: the version you read off the box beats the banner
-    for line in apply_overrides(services, a.overrides):
-        print(line, file=sys.stderr)
-
-    T["fingerprint"] = _time.time() - t0
-    t0 = _time.time()
-    # stage 3 — intelligence
-    print(f"[*] correlating CVEs/exploits via NVD+KEV+Exploit-DB"
-          f"{' (offline cache)' if a.offline else ''}", file=sys.stderr)
-    from .protocols import registry
-    engine.share_versions(services)
-    # services are independent: look them up side by side. NVD stays inside
-    # its rate limit (core/http throttles per host under a lock); searchsploit
-    # and cache reads are what this saves time on.
-    import threading as _threading
-    done_n, lock = [0], _threading.Lock()
-    with _status("correlating") as st:
-        def one(svc):
-            engine.enrich_service(svc, offline=a.offline, include_not_applicable=a.show_all)
-            recommend.for_service(svc)
-            svc.enum_steps = registry.build_steps(svc, has_creds=a.deep_enum, lab=(a.profile == "lab"))
-            with lock:
-                done_n[0] += 1
-                if st:
-                    st.update(f"correlating {done_n[0]}/{len(services)} services · last: {svc.host_ip} "
-                              f"{svc.port}/{svc.proto} {(svc.product or svc.name)[:30]}")
-        with ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
-            list(pool.map(one, services))
-    for src in ("NVD", "CISA-KEV", "Exploit-DB"):
-        sources.append(src)
-    T["correlate"] = _time.time() - t0
-
-    # optional lab-only stage — actively test default creds (wraps changeme)
-    if a.creds_test:
-        if a.profile != "lab":
-            print("[!] --creds-test is LAB ONLY — re-run with --profile lab", file=sys.stderr)
-        else:
-            from .intelligence import creds
-            webs = [s for s in services if web.is_web(s) and s.default_creds]
-            print(f"[!] LAB MODE — actively testing default creds on {len(webs)} web login(s) "
-                  f"via changeme", file=sys.stderr)
-            for s in webs:
-                s.creds_tested = creds.test_login(f"{'https' if web.is_tls(s) else 'http'}://{s.host_ip}:{s.port}")
-            sources.append("creds-test")
-
-    result.sources_used = list(dict.fromkeys(sources))
     result.finished = _now()
 
     # stage 4 — report
-    out = _render(result, policy, a, terminal, reports)
+    if stream:
+        run.finish()
+        out = None
+    else:
+        out = _render(result, policy, a, terminal, reports)
     if a.html is not None:
         _save_html(result, reports, a.html)
     if a.output and out is not None:
         open(a.output, "w").write(out)
         print(f"[+] report written to {a.output}", file=sys.stderr)
     # debug timer: where the minutes went, one line on stderr
-    total = _time.time() - t_run
+    total = time.time() - t_run
     fmt = lambda x: f"{int(x) // 60}:{int(x) % 60:02d}" if x >= 60 else f"{x:.0f}s"
-    parts = [f"{k} {fmt(v)}" for k, v in T.items() if v >= 0.5]
-    print(f"[t] {' · '.join(parts)} · total {fmt(total)}", file=sys.stderr)
-    return 0
+    parts = [f"{k} {fmt(v)}" for k, v in T.items() if v >= 0.5] + [f"total {fmt(total)}"]
+    print(f"[t] {' · '.join(parts)}", file=sys.stderr)
+    return 1 if run.failed else 0
+
+
+def _ip_key(ip: str):
+    import ipaddress
+    try:
+        return (0, ipaddress.ip_address(ip))
+    except ValueError:
+        return (1, ip)
+
+
+class _Run:
+    """One scan's analysis, host by host. Each host goes through stages 1c-3
+    (SNMP, Samba version, nmap script evidence, web fingerprint, operator
+    overrides, CVEs/exploits/creds) as soon as its nmap results are in, on a
+    small pool so hosts overlap; services share one pool so the box is not
+    swamped with searchsploit processes. One lock keeps the status line, the
+    log lines and the printed report sections from landing inside each other."""
+
+    def __init__(self, a, policy, result, console, terminal):
+        import threading
+        self.a, self.policy, self.result, self.c, self.terminal = a, policy, result, console, terminal
+        self.st = None
+        self.ordered = True             # --xml / single pass: print in scan order
+        self.lock = threading.RLock()
+        self.scan_msg, self.work = "", {}
+        self.used: set = set()
+        self.hits: set = set()
+        self.nxc_text, self.nxc_n = "", 0
+        self.failed: list = []
+        self.headed = self.announced = False
+        self.futs: list = []
+        self.hosts_pool = ThreadPoolExecutor(max_workers=max(1, min(4, a.workers)))
+        self.svc_pool = ThreadPoolExecutor(max_workers=max(1, a.workers))
+        self.snmp = not a.no_udp and policy.allows("snmp_probe")
+        self.fp = not a.no_fp and policy.allows("active_fingerprint")
+
+    # -- what the report says it used --------------------------------------
+    def _sources(self, snmp: bool, fp: bool) -> list[str]:
+        out = ["nmap-xml" if self.a.xml else "nmap"]
+        out += ["snmp-check"] if snmp else []
+        out += ["active-fingerprint"] if fp else []
+        out += ["NVD", "CISA-KEV", "Exploit-DB"]
+        out += ["creds-test"] if "creds-test" in self.used else []
+        return out
+
+    def planned_sources(self) -> list[str]:
+        return self._sources(self.snmp, self.fp)
+
+    def used_sources(self) -> list[str]:
+        return self._sources("snmp-check" in self.used, "active-fingerprint" in self.used)
+
+    # -- the status line and log lines -------------------------------------
+    def _show(self) -> None:
+        if not self.st:
+            return
+        parts = [self.scan_msg] if self.scan_msg else []
+        if self.work:
+            parts.append("analysing " + ", ".join(f"{ip} ({w})" for ip, w in sorted(self.work.items())))
+        self.st.update(" · ".join(parts) or "analysing")
+
+    def progress(self, msg: str) -> None:
+        with self.lock:
+            self.scan_msg = msg
+            self._show()
+
+    def scan_done(self) -> None:
+        self.progress("")
+
+    def doing(self, ip: str, what: str | None) -> None:
+        with self.lock:
+            if what:
+                self.work[ip] = what
+            else:
+                self.work.pop(ip, None)
+            self._show()
+
+    def say(self, line: str) -> None:
+        with self.lock:
+            if self.st:
+                self.st.console.print(_note_text(line), highlight=False)
+            else:
+                print(line, file=sys.stderr)
+
+    # -- hosts in, sections out --------------------------------------------
+    def submit(self, h) -> None:
+        with self.lock:
+            if not self.announced:
+                self.announced = True
+                when = "each host as its scan finishes" if not self.ordered else "host by host"
+                self.say(f"[*] analysing {when}: CVEs/exploits via NVD+KEV+Exploit-DB"
+                         f"{' (offline cache)' if self.a.offline else ''}, default creds")
+            self.result.hosts.append(h)
+            self.futs.append((h, self.hosts_pool.submit(self._one, h)))
+
+    def _one(self, h) -> None:
+        try:
+            _analyse_host(h, self)
+        except Exception as e:
+            import traceback
+            self.failed.append(h.ip)
+            with self.lock:
+                self.say(f"[!] {h.ip}: analysis failed - {type(e).__name__}: {e}")
+                traceback.print_exc()
+            return
+        finally:
+            self.doing(h.ip, None)
+        if not self.ordered:
+            self.section(h)
+
+    def wait(self) -> None:
+        for h, fut in self.futs:
+            fut.result()
+            if self.ordered and h.ip not in self.failed:
+                self.section(h)
+        self.hosts_pool.shutdown()
+        self.svc_pool.shutdown()
+
+    def _print(self, draw) -> None:
+        """Print to stdout with the spinner stopped: it would otherwise redraw
+        inside the table, and while it runs stdout is routed to stderr."""
+        with self.lock:
+            if self.st:
+                self.st.stop()
+            try:
+                if not self.headed:
+                    self.headed = True
+                    self.terminal.header(self.c, self.result, self.policy)
+                draw()
+                sys.stdout.flush()
+            finally:
+                if self.st:
+                    self.st.start()
+
+    def section(self, h) -> None:
+        if self.c is None:
+            return
+        self._print(lambda: self.terminal.host_section(self.c, h, self.policy, verbose=self.a.verbose))
+
+    def finish(self) -> None:
+        """The attack surface across every host, after the last section."""
+        if self.c is None:
+            return
+        self.st = None
+        self._print(lambda: self.terminal.summary(self.c, self.result, verbose=self.a.verbose))
+
+
+def _analyse_host(h, run: _Run) -> None:
+    """Stages 1c-3 for one host, in the order the whole-scan pipeline ran them."""
+    from .discovery import nmap
+    from .fingerprint import apps as _apps, web
+    from .intelligence import engine
+    from .protocols import registry
+    from .recommendations import recommend
+    a, policy = run.a, run.policy
+    t0, took = time.time(), {}
+
+    def lap(name):
+        nonlocal t0
+        took[name] = took.get(name, 0) + time.time() - t0
+        t0 = time.time()
+
+    # stage 1c — UDP 161: the TCP scan never sees SNMP, so check it by default
+    if run.snmp and not any(s.proto == "udp" and s.port == 161 for s in h.services):
+        from .discovery import snmp
+        run.doing(h.ip, "SNMP")
+        state, descr = snmp.probe(h.ip)
+        run.say(f"[i] {h.ip} udp/161 SNMP 'public': {state}" + (f" - {descr[:70]}" if descr else ""))
+        svc = snmp.to_service(h.ip, state, descr)
+        if svc:
+            h.services.append(svc)
+        run.used.add("snmp-check")
+    lap("snmp")
+    # stage 1d — Samba that -sV only ranged ("3.X - 4.X"): smb-os-discovery
+    # (safe) names the exact version; a saved scan may already carry it
+    smbs = [s for s in h.services if nmap.samba_range(s)]
+    if smbs:
+        text = next((s.scripts.get("smb-os-discovery", "") for s in h.services if s.scripts.get("smb-os-discovery")), "")
+        if not text and not a.no_fp and policy.allows("nmap_service_scan"):
+            run.doing(h.ip, "Samba version")
+            run.say(f"[*] Samba version: -sV gave a range on {h.ip}, asking smb-os-discovery")
+            text = nmap.smb_os_discovery(h.ip, ",".join(str(s.port) for s in smbs))
+        ver = nmap.samba_version(text)
+        if ver:
+            run.say(f"[i] {h.ip} Samba {ver} (smb-os-discovery)")
+            for s in smbs:
+                s.notes.append(f"version {ver} from nmap smb-os-discovery; -sV only gave '{s.version}'")
+                s.version = ver
+    lap("samba")
+    if run.nxc_text:
+        from .discovery import nxc as nxc_out
+        got = nxc_out.apply([h], run.nxc_text)
+        with run.lock:
+            run.nxc_n += got
+    services = list(h.services)
+
+    # stage 1b — evidence nmap already collected (-sC): page title, generator
+    for s_ in services:
+        _apps.from_nmap_scripts(s_)
+        _apps.from_extrainfo(s_)
+    for ov in a.apps:
+        port, _, what = ov.partition("=")
+        toks = what.split()
+        ver = toks.pop() if len(toks) > 1 and re.match(r"\d", toks[-1]) else ""
+        for s_ in services:
+            if port.strip().isdigit() and s_.port == int(port):
+                _apps.add_app(s_, " ".join(toks), ver, "operator --app")
+
+    # stage 2 — active fingerprint
+    if run.fp:
+        webs = [s for s in services if web.is_web(s)]
+        if webs:
+            run.doing(h.ip, f"fingerprinting {len(webs)} web")
+            list(run.svc_pool.map(web.fingerprint, webs))
+            run.used.add("active-fingerprint")
+    lap("web")
+
+    # operator overrides: the version you read off the box beats the banner
+    for line in apply_overrides(services, a.overrides, hits=run.hits):
+        run.say(line)
+
+    # stage 3 — intelligence. Services are independent: look them up side by
+    # side. NVD stays inside its rate limit (core/http throttles per host
+    # under a lock); searchsploit and cache reads are what this saves time on.
+    engine.share_versions(services)
+    n = [0]
+
+    def one(svc):
+        engine.enrich_service(svc, offline=a.offline, include_not_applicable=a.show_all)
+        recommend.for_service(svc)
+        svc.enum_steps = registry.build_steps(svc, has_creds=a.deep_enum, lab=(a.profile == "lab"))
+        with run.lock:
+            n[0] += 1
+            run.doing(h.ip, f"correlating {n[0]}/{len(services)}")
+    run.doing(h.ip, f"correlating 0/{len(services)}")
+    list(run.svc_pool.map(one, services))
+    lap("correlate")
+
+    # optional lab-only stage — actively test default creds (wraps changeme)
+    if a.creds_test and a.profile == "lab":
+        from .intelligence import creds
+        webs = [s for s in services if web.is_web(s) and s.default_creds]
+        if webs:
+            run.say(f"[!] LAB MODE — actively testing default creds on {len(webs)} web login(s) on {h.ip} "
+                    f"via changeme")
+            run.doing(h.ip, "testing creds")
+            for s in webs:
+                s.creds_tested = creds.test_login(f"{'https' if web.is_tls(s) else 'http'}://{s.host_ip}:{s.port}")
+        run.used.add("creds-test")
+        lap("creds test")
+
+    fmt = " · ".join(f"{k} {v:.0f}s" for k, v in took.items() if v >= 0.5)
+    run.say(f"[✓] {h.ip:<16} analysed: {len(services)} service(s){' · ' + fmt if fmt else ''}")
 
 
 def _save_html(result, reports, path: str = "") -> str:
@@ -571,7 +742,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if argv and argv[0] in SUBCOMMANDS:
         return SUBCOMMANDS[argv[0]](argv[1:])
-    return cmd_scan(argv)
+    try:
+        return cmd_scan(argv)
+    except KeyboardInterrupt:
+        # nmap got the Ctrl-C too and has stopped. Hosts still being analysed
+        # would hold the exit for up to a minute and then print over the
+        # prompt, so leave at once.
+        sys.stdout.flush()
+        print("\n[!] interrupted", file=sys.stderr, flush=True)
+        os._exit(130)
 
 
 if __name__ == "__main__":

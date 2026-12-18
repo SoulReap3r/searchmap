@@ -227,8 +227,8 @@ def _is_bare(svc: Service) -> bool:
     return not registry.protocol_key(svc)
 
 
-def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
-           max_cves: int = 6, no_color: bool = False, verbose: bool = False) -> None:
+def make_console(no_color: bool = False) -> Console:
+    """The console a report prints on, sized for the terminal it runs in."""
     c = Console(no_color=no_color, highlight=False)
     # Some terminals and multiplexer panes report a few more columns than
     # they draw, and every full-width row then wraps by two or three
@@ -238,6 +238,11 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
     # mostly empty space and long descriptions, which is what made it hard to read.
     if c.is_terminal and c.width > 60:
         c = Console(no_color=no_color, highlight=False, width=min(c.width - 4, MAX_WIDTH))
+    return c
+
+
+def header(c: Console, result: ScanResult, policy: Policy) -> None:
+    """The banner: tool, profile, engines and sources."""
     c.print()
     c.print(Text(" searchmap ", style="bold white on blue") +
             Text(f" v{result.tool_version}", style="bold") +
@@ -246,72 +251,87 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
     c.print(f"[dim]engines  {policy.enabled_summary()}[/]")
     c.print(f"[dim]sources  {', '.join(result.sources_used) or '—'}[/]")
 
-    for host in result.hosts:
-        if not host.services:
-            continue
-        label = host.ip + (f"  {host.hostname}" if host.hostname else "") + (f"  ·  {host.os}" if host.os else "")
-        c.print()
-        c.rule(f"[bold bright_white]{label}[/]", style="blue")
-        seen_enum: set[str] = set()
-        sorted_svcs = sorted(host.services, key=_svc_rank, reverse=True)
-        bare = [s for s in sorted_svcs if _is_bare(s)]
-        rich_svcs = [s for s in sorted_svcs if not _is_bare(s)]
-        shown_sig: dict = {}
-        for svc in rich_svcs:
-            # The same product with the same findings on a second port (nginx
-            # on 80 and 8000) is printed once; the repeat is a pointer.
-            sig = (svc.product, svc.version, tuple(sorted(f.cve_id for f in svc.findings)),
-                   tuple(a["product"] for a in svc.apps))
-            if svc.findings and sig in shown_sig:
-                c.print()
-                c.rule(f"[bold bright_white]PORT {svc.port}[/]", style="blue")
-                c.print(Text("▶ ", style="bold blue") + Text(f"{svc.port}/{svc.proto}", style="bold cyan")
-                        + Text(f"   {svc.product} {svc.version}".rstrip(), style="bold bright_white"))
-                c.print(f"    [dim]same product and findings as port {shown_sig[sig]} - see above[/]")
-                continue
-            if svc.findings:
-                shown_sig[sig] = svc.port
-            _render_service(c, svc, policy, max_cves, verbose, seen_enum)
-        # A port nmap NAMED (product string) but searchmap could not map to a
-        # CPE is not "unidentified": nmap told us what it is, we just have no
-        # CVE data for it. Show what nmap said and how to search it, and keep
-        # the banner-grab advice for ports nmap really could not name.
-        named = [s for s in bare if s.product]
-        unnamed = [s for s in bare if not s.product]
-        if named or unnamed:
-            c.print("\n")
-            c.rule("[bold bright_white]OTHER OPEN PORTS[/]", style="blue")
-            c.print()
-        if named:
-            c.print("    [bold]named, no CVE match[/] [dim]· nmap identified these; searchmap has no CVE data "
-                    "for the product - search it by hand[/]")
-            for s in named:
-                what = f"{s.product} {s.version}".strip()
-                c.print(f"    [cyan]{s.port:<6}[/] [bright_white]{what}[/] [dim]({s.name or '?'})[/]   ·   "
-                        f"searchsploit {_search_term(s.product)}")
-            c.print("    [dim]if you know the real application behind a port:[/] "
-                    "searchmap <same target or --xml> --set <port>='<product> <version>'")
-        if unnamed:
-            ports = " · ".join(f"[cyan]{s.port}[/]/{s.name or '?'}" for s in unnamed)
-            c.print(f"\n    [dim]also open  {ports}[/]")
-            # An unnamed port is not nothing: it is the one nmap could not
-            # identify, and on a lab box that is often the way in. Say how to
-            # look at it. Ephemeral RPC ports and Windows background noise
-            # (5040 CDP, 7680 Delivery Optimisation) are skipped.
-            windows = any(s.os_family == "windows" for s in host.services)
-            known = [s for s in unnamed if windows and s.port in _NOISE_PORTS]
-            for s in known:
-                guess = f" · nmap's '{s.name}' is only its port-table guess" if s.name else ""
-                c.print(f"    [cyan]{s.port:<6}[/] {_NOISE_PORTS[s.port]}: background service, "
-                        f"rarely a way in[dim]{guess}[/]")
-            odd = [s for s in unnamed if s.port < 49152 and s.port not in _NOISE_PORTS]
-            if odd:
-                c.print("    [bold]unidentified[/] [dim]· banner-grab each, then searchsploit the product[/]")
-                for s in odd[:6]:
-                    c.print(f"    [cyan]{s.port:<6}[/] echo '' | nc -nvC {host.ip} {s.port}   ·   "
-                            f"curl -skL -m 5 http://{host.ip}:{s.port}/ | head -20")
 
+def host_section(c: Console, host, policy: Policy, *, max_cves: int = 6, verbose: bool = False) -> None:
+    """One host's ports, findings and next steps. Printed on its own so a
+    live scan can show each host as soon as it is analysed."""
+    if not host.services:
+        return
+    label = host.ip + (f"  {host.hostname}" if host.hostname else "") + (f"  ·  {host.os}" if host.os else "")
+    c.print()
+    c.rule(f"[bold bright_white]{label}[/]", style="blue")
+    seen_enum: set[str] = set()
+    sorted_svcs = sorted(host.services, key=_svc_rank, reverse=True)
+    bare = [s for s in sorted_svcs if _is_bare(s)]
+    rich_svcs = [s for s in sorted_svcs if not _is_bare(s)]
+    shown_sig: dict = {}
+    for svc in rich_svcs:
+        # The same product with the same findings on a second port (nginx
+        # on 80 and 8000) is printed once; the repeat is a pointer.
+        sig = (svc.product, svc.version, tuple(sorted(f.cve_id for f in svc.findings)),
+               tuple(a["product"] for a in svc.apps))
+        if svc.findings and sig in shown_sig:
+            c.print()
+            c.rule(f"[bold bright_white]PORT {svc.port}[/]", style="blue")
+            c.print(Text("▶ ", style="bold blue") + Text(f"{svc.port}/{svc.proto}", style="bold cyan")
+                    + Text(f"   {svc.product} {svc.version}".rstrip(), style="bold bright_white"))
+            c.print(f"    [dim]same product and findings as port {shown_sig[sig]} - see above[/]")
+            continue
+        if svc.findings:
+            shown_sig[sig] = svc.port
+        _render_service(c, svc, policy, max_cves, verbose, seen_enum)
+    # A port nmap NAMED (product string) but searchmap could not map to a
+    # CPE is not "unidentified": nmap told us what it is, we just have no
+    # CVE data for it. Show what nmap said and how to search it, and keep
+    # the banner-grab advice for ports nmap really could not name.
+    named = [s for s in bare if s.product]
+    unnamed = [s for s in bare if not s.product]
+    if named or unnamed:
+        c.print("\n")
+        c.rule("[bold bright_white]OTHER OPEN PORTS[/]", style="blue")
+        c.print()
+    if named:
+        c.print("    [bold]named, no CVE match[/] [dim]· nmap identified these; searchmap has no CVE data "
+                "for the product - search it by hand[/]")
+        for s in named:
+            what = f"{s.product} {s.version}".strip()
+            c.print(f"    [cyan]{s.port:<6}[/] [bright_white]{what}[/] [dim]({s.name or '?'})[/]   ·   "
+                    f"searchsploit {_search_term(s.product)}")
+        c.print("    [dim]if you know the real application behind a port:[/] "
+                "searchmap <same target or --xml> --set <port>='<product> <version>'")
+    if unnamed:
+        ports = " · ".join(f"[cyan]{s.port}[/]/{s.name or '?'}" for s in unnamed)
+        c.print(f"\n    [dim]also open  {ports}[/]")
+        # An unnamed port is not nothing: it is the one nmap could not
+        # identify, and on a lab box that is often the way in. Say how to
+        # look at it. Ephemeral RPC ports and Windows background noise
+        # (5040 CDP, 7680 Delivery Optimisation) are skipped.
+        windows = any(s.os_family == "windows" for s in host.services)
+        known = [s for s in unnamed if windows and s.port in _NOISE_PORTS]
+        for s in known:
+            guess = f" · nmap's '{s.name}' is only its port-table guess" if s.name else ""
+            c.print(f"    [cyan]{s.port:<6}[/] {_NOISE_PORTS[s.port]}: background service, "
+                    f"rarely a way in[dim]{guess}[/]")
+        odd = [s for s in unnamed if s.port < 49152 and s.port not in _NOISE_PORTS]
+        if odd:
+            c.print("    [bold]unidentified[/] [dim]· banner-grab each, then searchsploit the product[/]")
+            for s in odd[:6]:
+                c.print(f"    [cyan]{s.port:<6}[/] echo '' | nc -nvC {host.ip} {s.port}   ·   "
+                        f"curl -skL -m 5 http://{host.ip}:{s.port}/ | head -20")
+
+
+def summary(c: Console, result: ScanResult, verbose: bool = False) -> None:
+    """The ranked attack surface across every host, then the key."""
     _summary(c, result, verbose=verbose)
+
+
+def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
+           max_cves: int = 6, no_color: bool = False, verbose: bool = False) -> None:
+    c = make_console(no_color)
+    header(c, result, policy)
+    for host in result.hosts:
+        host_section(c, host, policy, max_cves=max_cves, verbose=verbose)
+    summary(c, result, verbose=verbose)
 
 
 def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,

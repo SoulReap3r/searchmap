@@ -49,6 +49,11 @@ searchmap doctor                         # dependencies / connectivity / policy
    Plus an **ATTACK SURFACE — start here (ranked)** summary scored on real
    evidence (KEV, exploit existence, EPSS, CVSS) — not description keywords.
 
+Stages 2–4 run host by host. On a live scan each host is analysed and its
+section printed as soon as its own version scan finishes, so the fast hosts
+are readable while the slow one is still being scanned; the ranked attack
+surface across every host comes last. A saved `--xml` scan prints in scan order.
+
 ## Intelligence sources
 
 | Source | Use | Online | Offline |
