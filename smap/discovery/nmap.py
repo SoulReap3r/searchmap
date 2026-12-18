@@ -110,9 +110,9 @@ def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
 
 
 def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, top: int | None = None,
-                  timeout: int = 1800, rate: int = 1000, workers: int = 4, quiet: bool = True,
+                  timeout: int = 1800, rate: int = 0, workers: int = 4, quiet: bool = True,
                   progress=None, note=None) -> str:
-    """Fast port sweep (-p- --min-rate) over every target, then -sV on each
+    """Port sweep (-p-, nmap's adaptive -T4 timing) over the live hosts, then -sV on each
     live host's open ports only, hosts in parallel: a slow host delays only
     itself. Writes one merged nmap XML to *xml_out*, like run()."""
     import tempfile
@@ -147,7 +147,10 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
             note("[!] no host answered discovery")
         sweep_targets = []
     sweep = os.path.join(work, "sweep.xml")
-    cmd = ["nmap", "--open", "-T4", "-n", "-Pn", "--min-rate", str(rate), "-oX", sweep]
+    # No --min-rate by default: on the OSCP VPN a forced 1000 pps lost
+    # 22/135/139/445 on one run of the same hosts that found them on the
+    # last. nmap's own -T4 timing backs off when it sees loss.
+    cmd = ["nmap", "--open", "-T4", "-n", "-Pn", "-oX", sweep] + (["--min-rate", str(rate)] if rate else [])
     cmd += ["--top-ports", str(top)] if top else ["-p-"]
     cmd += sweep_targets
     if not sweep_targets:

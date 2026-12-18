@@ -178,7 +178,7 @@ def cmd_scan(argv: list[str]) -> int:
         os.close(fd)   # unique per run: concurrent scans never clobber each other
         scope = f"port {ports}" if ports else (f"top {a.top} ports - can miss services" if a.top else "all 65535 ports, -p-")
         how = ("nmap -sV" if (ports or a.single_pass)
-               else "nmap fast sweep (--min-rate 1000), then -sV per host")
+               else "nmap port sweep, then -sV per host in parallel")
         print(f"[*] {how}{' + NSE vuln' if use_cve else ''} ({scope}) on {targets[0] if len(targets) == 1 else str(len(targets)) + ' targets'}"
               f"{'' if a.verbose else ' — output hidden, -v to show'}", file=sys.stderr)
         with _status("nmap: starting") as st:
