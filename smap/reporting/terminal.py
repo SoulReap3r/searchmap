@@ -402,21 +402,26 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     t.add_column("match", no_wrap=True, min_width=10)
     t.add_column("impact", no_wrap=True, min_width=11)
     t.add_column("CVSS", justify="right", no_wrap=True, min_width=4)
-    t.add_column("KEV", no_wrap=True, min_width=3)
+    # KEV only in -v: half the eval corpus' real ways in (vsftpd backdoor,
+    # distccd, Samba usermap) are not on it, and the badge lent weight to
+    # findings that do not apply. It still feeds the ranking.
+    if verbose:
+        t.add_column("KEV", no_wrap=True, min_width=3)
     t.add_column("exp", no_wrap=True, min_width=6)
-    t.add_column("what it is", no_wrap=True, overflow="ellipsis", max_width=max(30, c.width - 75))
+    t.add_column("what it is", no_wrap=True, overflow="ellipsis", max_width=max(30, c.width - (75 if verbose else 69)))
     # RANKING CHANGE 2026-11-29 (revertable): the per-service table follows
     # the same order as the attack surface, so wildcard possibles sink here too.
     shown = sorted(shown, key=lambda f: f.priority)
     for f in shown[:max_cves]:
         cvss = Text(f"{f.cvss_score:.1f}" if f.cvss_score is not None else "—",
                     style=_SEV_STYLE.get(f.cvss_severity, "white"))
+        kev = [Text("KEV", style="bold red") if f.kev else Text("", style="dim")] if verbose else []
         t.add_row(
             Text(f.cve_id + " !!", style="bold magenta") if f.go_first else f.cve_id,
             _conf_label(f),
             _impact_label(f),
             cvss,
-            Text("KEV", style="bold red") if f.kev else Text("", style="dim"),
+            *kev,
             _exp_cell(f),
             Text((f"[{f.component}] " if f.component else "") + _short(f.description), style="grey70"),
         )
@@ -633,7 +638,7 @@ def _key(c: Console, full: bool = False) -> None:
     c.print("  [bold]exp[/]     how many public exploits, and the best kind: edb = on disk in Exploit-DB · msf = Metasploit module · links = web references only, listed by that command")
     c.print("  [bold]exploit[/] searchsploit -x <id> = on disk in Exploit-DB  ·  msf <module> = a Metasploit module exists "
             "[dim](lookup only)[/]  ·  links = web references only, listed by that command")
-    c.print("  [bold]KEV[/]     on CISA's Known Exploited Vulnerabilities list: attackers really use it.  [dim]ranks it up[/]")
+    c.print("  [bold]KEV[/]     on CISA's Known Exploited Vulnerabilities list: attackers really use it.  [dim]ranks it up; column shown with -v[/]")
     c.print("  [bold]ranked[/]  top tier: remote confirmed/likely, plus unverified unauth leads that have a real exploit or are KEV.")
     c.print("          [dim]below: local-only, 'likely' with a precondition and nothing to run, other unverified; weak and DoS last.[/]")
     c.print("          [dim]within a tier: KEV, exploit on disk or module (a link counts half), then CVSS[/]")
