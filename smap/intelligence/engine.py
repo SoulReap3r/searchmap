@@ -522,11 +522,26 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
 MAX_APPS = 4
 
 
+# A runtime named with no version (X-Powered-By: ASP.NET, PHP, Express) sits
+# under every site on the server: every CVE it ever had becomes a candidate
+# (ASP.NET 1.x from 2004 topped an IIS 10 box) and its "exploits" are other
+# products that mention it. With a version it is checked like any app.
+_RUNTIMES = {"asp.net", "php", "express", "servlet", "jsp", "java", "node.js", "nodejs", "perl",
+             "python", "ruby", "mono", "phusion passenger", "next.js", "openresty"}
+
+
+def _bare_runtime(app: dict) -> bool:
+    return (app.get("product") or "").lower().strip() in _RUNTIMES and not app.get("version")
+
+
 def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -> None:
     """CVE + exploit lookup for each application found on the port. A
     candidate NVD does not know by that exact name is kept as 'seen' only."""
     have = {f.cve_id for f in svc.findings}
     for app in [a for a in svc.apps if not a.get("client")][:MAX_APPS]:
+        if _bare_runtime(app):
+            app["known"] = False
+            continue
         if app.get("described"):
             # free-text product from extrainfo: looser match, and the banner's
             # version is this application's when the banner product itself

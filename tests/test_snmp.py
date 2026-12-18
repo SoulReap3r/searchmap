@@ -211,3 +211,10 @@ def test_replay_fixes_from_lab_150_155():
     ssh.findings = [CveFinding("CVE-2026-123158", description="sshd in OpenSSH before 10.6p2 on Linux, when musl libc is used")]
     engine._mark_wrong_os(ssh)
     assert ssh.findings[0].wrong_os
+
+
+def test_bare_runtime_is_not_searched():
+    from smap.intelligence.engine import _bare_runtime
+    assert _bare_runtime({"product": "ASP.NET", "version": ""})
+    assert not _bare_runtime({"product": "PHP", "version": "5.4.16"})
+    assert not _bare_runtime({"product": "Drupal", "version": ""})
