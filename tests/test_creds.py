@@ -240,3 +240,25 @@ def test_hint_points_at_the_app_that_has_creds(tmp_path, monkeypatch):
     subj = creds.hint_subject("Apache httpd", "http", ("ManageEngine Desktop Central",))
     assert creds.lookup_cmd(subj) == "searchmap creds manageengine"
     assert creds.hint_subject("Apache httpd", "http", ("Access The Event",)) == "Apache httpd"
+
+
+UDP_XML = """<?xml version="1.0"?><nmaprun><host><status state="up"/><address addr="10.0.0.5" addrtype="ipv4"/><ports>
+<port protocol="udp" portid="69"><state state="open|filtered" reason="no-response"/><service name="tftp" method="table" conf="3"/></port>
+<port protocol="udp" portid="161"><state state="open|filtered" reason="no-response"/><service name="snmp" method="table" conf="3"/></port>
+<port protocol="udp" portid="123"><state state="closed" reason="port-unreach"/><service name="ntp" method="table" conf="3"/></port>
+</ports></host></nmaprun>"""
+
+
+def test_open_filtered_snmp_is_kept_as_unconfirmed(tmp_path):
+    from smap.discovery import nmap
+    from smap.intelligence import engine
+    from smap.protocols import registry
+    f = tmp_path / "udp.xml"
+    f.write_text(UDP_XML)
+    svcs = nmap.ingest(str(f))[0].services
+    assert [(s.port, s.state) for s in svcs] == [(161, "open|filtered")]   # tftp/ntp still dropped
+    snmp = svcs[0]
+    assert "not confirmed" in snmp.notes[0]
+    engine.enrich_service(snmp, offline=True)
+    assert snmp.default_creds == [":public", ":private"]
+    assert any("onesixtyone" in st.command for st in registry.build_steps(snmp))

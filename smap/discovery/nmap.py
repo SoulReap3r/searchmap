@@ -86,7 +86,11 @@ def ingest(path: str) -> list[Host]:
             host.os = osmatch.get("name", "")
         for p in h.findall("./ports/port"):
             state = p.find("state")
-            if state is None or state.get("state") != "open":
+            st = state.get("state") if state is not None else None
+            # SNMP rarely answers nmap's probe without a valid community
+            # string, so on UDP 161 "no reply" is still worth a community check.
+            maybe_snmp = st == "open|filtered" and p.get("protocol") == "udp" and p.get("portid") == "161"
+            if st != "open" and not maybe_snmp:
                 continue
             s = p.find("service")
             svc = Service(
@@ -98,7 +102,12 @@ def ingest(path: str) -> list[Host]:
                 extrainfo=(s.get("extrainfo", "") if s is not None else ""),
                 tunnel=(s.get("tunnel", "") if s is not None else ""),
                 host_ip=ip,
+                state=st,
             )
+            if maybe_snmp:
+                svc.name = svc.name or "snmp"
+                svc.notes.append("UDP open|filtered: nmap got no reply, so not confirmed open. SNMP often "
+                                 "stays silent without a valid community string: run onesixtyone below")
             if s is not None:
                 for c in s.findall("cpe"):
                     if c.text:

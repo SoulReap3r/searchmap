@@ -43,6 +43,8 @@ def atlas_report(result: ScanResult) -> str:
             # the note, the same way it reads an nmap label
             ident = " ".join(x for x in (s.name, s.product, s.version) if x).strip()
             bits = [ident] if ident else []
+            if s.state != "open":
+                bits.append(f"{s.state} (unconfirmed)")
             f = _top_finding(s)
             if f:
                 ex = next((e.edb_id for e in f.exploits if e.edb_id), "")

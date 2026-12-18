@@ -185,6 +185,8 @@ def html_report(result: ScanResult) -> str:
         # ---- one card per port
         for s in sorted(h.services, key=lambda s: -max((f.actionability for f in s.findings), default=0)):
             name = f"{s.product or s.name or 'unknown'} {s.version}".strip()
+            if s.state != "open":
+                name += f"  ({s.state}, unconfirmed)"
             o.append(f"<div class='card' id='p{s.port}'><h3><span class='port'>{s.port}/{e(s.proto)}</span> "
                      f"&nbsp;{e(name)}</h3>")
             sub = []

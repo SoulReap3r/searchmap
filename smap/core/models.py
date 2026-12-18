@@ -352,6 +352,7 @@ class Service:
     extrainfo: str = ""
     nmap_cpes: list[str] = field(default_factory=list)
     tunnel: str = ""
+    state: str = "open"                       # or "open|filtered": UDP that never replied
     host_ip: str = ""
     # enrichment
     fingerprints: list[dict] = field(default_factory=list)   # evidence from active probing

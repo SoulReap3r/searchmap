@@ -244,6 +244,8 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     head.append(f"{svc.port}/{svc.proto}", style="bold cyan")
     head.append("   ")
     head.append(f"{svc.product or svc.name} {svc.version}".strip(), style="bold bright_white")
+    if svc.state != "open":
+        head.append(f"   {svc.state} (unconfirmed)", style="yellow")
     head.append(f"   ● {idc} id", style=_ID_STYLE.get(idc, "dim"))
     c.print(head)
 
