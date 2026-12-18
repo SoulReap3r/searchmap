@@ -246,6 +246,8 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     head.append(f"{svc.product or svc.name} {svc.version}".strip(), style="bold bright_white")
     if svc.state != "open":
         head.append(f"   {svc.state} (unconfirmed)", style="yellow")
+    if svc.creds_tested:
+        head.append("   !! go here first: login works", style="bold magenta")
     head.append(f"   ● {idc} id", style=_ID_STYLE.get(idc, "dim"))
     c.print(head)
 
@@ -294,7 +296,9 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
         from ..intelligence import creds as _creds
         c.print(f"    [dim]creds     {_creds.no_creds_reason(svc.product or svc.name)}[/]")
     if svc.creds_tested:
-        c.print(f"    [bold green]VALID[/]     [green]{' · '.join(svc.creds_tested[:4])}[/]")
+        shown = [_valid_label(svc, x) + ("  [dim]" + x.split("  ", 1)[1] + "[/]" if "  " in x else "")
+                 for x in svc.creds_tested[:4]]
+        c.print(f"    [bold magenta]VALID !![/]  [magenta]{' · '.join(shown)}[/]")
 
     if svc.port_leads:
         _label(c, "PORT LEAD", f"[yellow]exploits that target port {svc.port} by default[/] "
@@ -467,7 +471,7 @@ def _creds_block(c: Console, h, max_rows: int = 8) -> None:
         port = f"{s.port}{'/udp' if s.proto == 'udp' else ''}"
         label = (f"{s.product} {s.version}".strip() or s.name)[:24]
         if s.creds_tested:
-            what = "[bold green]VALID[/] [green]" + ", ".join(x.split("  ")[0] for x in s.creds_tested[:2]) + "[/]"
+            what = "[bold magenta]VALID !! " + ", ".join(_valid_label(s, x) for x in s.creds_tested[:2]) + "[/]"
         else:
             shown = ", ".join(_fmt_cred(x) for x in s.default_creds[:3])
             more = len(s.default_creds) - 3
@@ -480,6 +484,32 @@ def _creds_block(c: Console, h, max_rows: int = 8) -> None:
         where = ", ".join(f"{s.port} {(s.product or s.name)[:18]}" for s in generic[:5])
         c.print(f"      [dim]long shots (generic vendor lists): {where}"
                 f"{' …' if len(generic) > 5 else ''}[/]")
+
+
+def _valid_label(s: Service, raw: str) -> str:
+    cred = raw.split("  ")[0]
+    return f"community '{cred.split(':', 1)[1]}'" if s.name == "snmp" else _fmt_cred(cred)
+
+
+def _go_first_cmd(s: Service) -> str:
+    """The command that uses a login that already works."""
+    cred = s.creds_tested[0].split("  ")[0]
+    if s.name == "snmp":
+        return f"snmpwalk -v2c -c {cred.split(':', 1)[1]} {s.host_ip}"
+    steps = registry.build_steps(s, has_creds=True)
+    return steps[0].command if steps else ""
+
+
+def _go_first_creds(c: Console, h) -> bool:
+    """A login that already answered beats every version-matched CVE: say so
+    above the CVE table, in the !! colour."""
+    valid = [s for s in h.services if s.creds_tested]
+    for s in valid:
+        port = f"{s.port}/{s.proto}"
+        cred = _valid_label(s, s.creds_tested[0])
+        c.print(f"    [bold magenta]!! go here first[/]  [magenta]{port} {s.product or s.name}: "
+                f"{cred} works[/]  [bold]{_go_first_cmd(s)}[/]")
+    return bool(valid)
 
 
 def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool = False) -> None:
@@ -551,6 +581,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         for h in result.hosts:
             if any(s.default_creds or s.creds_tested for s in h.services):
                 c.print(f"\n  [bold cyan]{h.ip}[/]")
+                _go_first_creds(c, h)
                 _creds_block(c, h)
         c.print()
         return
@@ -559,11 +590,15 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         if not finds:
             svcs = ", ".join(f"{s.port}/{s.name}" for s in h.services)
             c.print(f"\n  [bold cyan]{h.ip}[/]  [dim]— no version-matched CVEs; enumerate {svcs}[/]")
+            _go_first_creds(c, h)
             _creds_block(c, h)
             continue
         top = finds[0]
-        c.print(f"\n  [bold cyan]{h.ip}[/]  [dim]top: {top.cve_id} "
-                f"CVSS {top.cvss_score} ({top.confidence.word})[/]")
+        login = next((s for s in h.services if s.creds_tested), None)
+        c.print(f"\n  [bold cyan]{h.ip}[/]  " + (
+            f"[magenta]top: working login on {login.port}/{login.proto} {login.name}[/]" if login else
+            f"[dim]top: {top.cve_id} CVSS {top.cvss_score} ({top.confidence.word})[/]"))
+        _go_first_creds(c, h)
         # full-width action table: what to run + what you need (incl. default creds)
         t = Table(box=_DOT_HEAD, padding=(0, 1), expand=False, show_edge=False, pad_edge=False)
         t.add_column("#", justify="right", style="dim", no_wrap=True)
@@ -629,7 +664,7 @@ def _key(c: Console, full: bool = False) -> None:
             "[dark_orange3]file read[/] · [yellow]info leak[/] · [yellow]XSS[/] · [dim]DoS[/]")
     c.print("          [dim]? = CWE and vector disagree, read the advisory.  DoS = no shell, off-limits on the exam[/]")
     if not full:
-        c.print("  [bold magenta]!![/]      [magenta]go here first[/]: version confirmed, no login, gives access, proven exploit")
+        c.print("  [bold magenta]!![/]      [magenta]go here first[/]: a login that already works (SNMP 'public' answered), or a CVE with version confirmed, no login, gives access, proven exploit")
         c.print("  [dim]full key (need, exp, exploit, KEV, ranking): searchmap --help[/]")
         c.print()
         return
