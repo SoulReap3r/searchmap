@@ -266,6 +266,29 @@ def title_covers(title: str, ver: str) -> bool:
     return False
 
 
+_T_EXACT = re.compile(r"(?<![\w.<>=])(\d+(?:\.(?:\d+|x))+)")
+
+
+def title_fits(title: str, ver: str) -> bool:
+    """Is an exploit title about this version? A range must hold it, an exact
+    version ('2.3.4', '2.3.x') must match it, and a title with no version at
+    all ('DistCC Daemon - Command Execution') is kept. 'Apache HTTP Server
+    2.4.49' is not about 2.4.41."""
+    if not ver:
+        return True
+    if _T_RANGE.search(title) or _T_BELOW.search(title):
+        return title_covers(title, ver)
+    exact = _T_EXACT.findall(title)
+    if not exact:
+        return True
+    have = [m.group(0) for m in (re.match(r"\d+", x) for x in ver.split(".")) if m]
+    for t in exact:
+        parts = t.split(".")
+        if all(p == "x" or (i < len(have) and p == have[i]) for i, p in enumerate(parts)):
+            return True
+    return False
+
+
 def _range_title_leads(svc: Service, ver: str, *, offline: bool) -> None:
     """Exploit-DB titles that give a version RANGE holding the detected
     version. They are checked even when NVD matched other CVEs: the exploit
@@ -304,6 +327,48 @@ def _range_title_leads(svc: Service, ver: str, *, offline: bool) -> None:
                 added += 1
 
 
+_SAME_PRODUCT_WORDS = {"http", "httpd", "server", "web", "webserver", "daemon", "service",
+                       "remote", "multiple", "server's", "-", "–"}
+
+
+def other_product(title: str, product: str) -> bool:
+    """An Exploit-DB title for a different product of the same vendor: the
+    query 'Apache httpd 2.4.41' also returns 'Apache Tomcat', 'Apache + PHP',
+    'Apache CXF' and 'Webfroot Shoutbox (Apache)'. A title that continues with
+    a version, a range, a module or one of the product's own words is kept."""
+    ptoks = re.findall(r"[a-z0-9_]+", (product or "").lower())
+    if not ptoks:
+        return False
+    vendor = ptoks[0]
+    t = (title or "").lower()
+    words = re.findall(r"\+|[a-z0-9_.'-]+|[<>=]", t)
+    if not words:
+        return False
+    if words[0] != vendor:
+        # the vendor named only in brackets: "Webfroot Shoutbox < 2.32 (Apache)"
+        return any(vendor in grp.split() for grp in re.findall(r"\(([^)]*)\)", t)) and vendor not in t.split("(")[0]
+    nxt = words[1] if len(words) > 1 else ""
+    if nxt == "+":
+        return True                                   # bundled with another product
+    if not nxt or nxt in ptoks or nxt in _SAME_PRODUCT_WORDS or nxt.startswith("mod_"):
+        return False
+    if re.match(r"^[<>=\d]|^v\d|^\d", nxt) or re.match(r"^\d+\.x$", nxt):
+        return False
+    return bool(re.match(r"^[a-z][a-z0-9_']*$", nxt))  # another product's name
+
+
+def names_product(title: str, product: str) -> bool:
+    """The title names this product at all: 'OpenSMTPD 2.0.0' also returned
+    OpenCart, OpenSLP 2.0.0 and Openads. The product's first word, or its
+    stem without a daemon 'd' (distccd -> 'DistCC Daemon'), must appear."""
+    ptoks = re.findall(r"[a-z0-9]+", (product or "").lower())
+    if not ptoks:
+        return True
+    t = re.sub(r"[^a-z0-9]+", "", (title or "").lower())
+    head = ptoks[0]
+    return head in t or (len(head) > 4 and head.endswith("d") and head[:-1] in t)
+
+
 def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
     """Exploit-DB as the bridge when NVD's dictionary cannot name the product:
     search exploit TITLES for the banner's product words plus its version.
@@ -321,7 +386,8 @@ def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
     if not hits:
         for q in nvd._query_variants(svc.product):
             hits = [e for e in exploitdb.by_query(f"{q} {ver}") or exploitdb.by_query(f"{q} {line}")
-                    if line in e.title]
+                    if line in e.title and names_product(e.title, svc.product)
+                    and not other_product(e.title, svc.product)]
             if hits:
                 break
     if not hits:
@@ -461,6 +527,82 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
     svc.findings.sort(key=lambda f: f.priority)
 
 
+# Windows SMB banners ("Windows 7 Professional 7601 Service Pack 1 microsoft-ds")
+# name an OS, not a product: NVD's free-text match turned them into a Sharp
+# printer driver and Symantec Veritas. The build number is what Microsoft's
+# bulletins key on, so it maps straight to the remote SMB bugs for that build.
+_SMB_CHECK = {
+    "CVE-2017-0144": "nmap -p445 --script smb-vuln-ms17-010 {ip}   (safe check)",
+    "CVE-2008-4250": "msfconsole -q -x 'use exploit/windows/smb/ms08_067_netapi; set RHOSTS {ip}; check; exit'"
+                     "   (nmap's smb-vuln-ms08-067 can crash the host; msf counts as your one Metasploit target)",
+    "CVE-2009-3103": "nmap -p445 --script smb-protocols {ip}   (needs SMB 2.02 on; nmap's smb-vuln-cve2009-3103 crashes the host)",
+    "CVE-2020-0796": "nxc smb {ip} -M smbghost",
+}
+_SMB_BUILDS = [
+    ({2195, 2600, 3790}, "2000 / XP / Server 2003", ["CVE-2008-4250", "CVE-2017-0144"]),
+    ({6000, 6001, 6002}, "Vista / Server 2008", ["CVE-2009-3103", "CVE-2017-0144"]),
+    ({7600, 7601}, "7 / Server 2008 R2", ["CVE-2017-0144"]),
+    ({9200, 9600}, "8 / 8.1 / Server 2012", ["CVE-2017-0144"]),
+    ({10240, 10586, 14393}, "10 (1507-1607) / Server 2016", ["CVE-2017-0144"]),
+    ({18362, 18363}, "10 1903 / 1909", ["CVE-2020-0796"]),
+]
+_SMB_NAMES = [(re.compile(r"\b(?:XP|2000|2003)\b", re.I), 2600), (re.compile(r"\bVista\b|\b2008(?! R2)\b", re.I), 6001),
+              (re.compile(r"\bWindows 7\b|2008 R2", re.I), 7601)]
+
+
+def windows_smb_banner(svc: Service) -> bool:
+    return (svc.port in (139, 445) or svc.name in ("microsoft-ds", "netbios-ssn")) and \
+        bool(re.match(r"(?:Microsoft )?Windows\b", svc.product or ""))
+
+
+def _smb_os_leads(svc: Service, *, offline: bool) -> None:
+    builds = [int(b) for b in re.findall(r"\b(\d{4,5})\b", svc.product)]
+    build = next((b for b in builds if any(b in bs for bs, _, _ in _SMB_BUILDS)), None)
+    if build is None:
+        build = next((b for rx, b in _SMB_NAMES if rx.search(svc.product)), None)
+    row = next((r for r in _SMB_BUILDS if build in r[0]), None)
+    if not row:
+        return
+    _, family, cves = row
+    for cid in cves:
+        f = _lead_finding(cid, "SMB by OS build", offline=offline,
+                          evidence=f"Windows {family} (build {build}) is in this bug's affected range; "
+                                   f"the patch level is not in the banner")
+        if not f:
+            continue
+        f.missing_evidence = ["patch level: " + _SMB_CHECK[cid].format(ip=svc.host_ip or "<ip>")]
+        svc.findings.append(f)
+    svc.findings.sort(key=lambda f: f.priority)
+
+
+_DISTRO = [(re.compile(p, re.I), name) for p, name in (
+    (r"ubuntu", "Ubuntu"), (r"debian|\+deb\d|deb\d+u\d", "Debian"),
+    (r"red ?hat|rhel|centos|\bel[5-9]\b", "Red Hat/CentOS"), (r"fedora|\bfc\d\d\b", "Fedora"),
+    (r"suse", "SUSE"))]
+
+
+def distro_of(svc: Service) -> str:
+    """The distro whose package this is, from nmap's version/extrainfo
+    ('8.2p1 Ubuntu 4ubuntu0.13', '(Ubuntu)', '3.0.20-Debian'), else ''."""
+    text = f"{svc.version} {svc.extrainfo}"
+    return next((name for rx, name in _DISTRO if rx.search(text)), "")
+
+
+def _mark_backports(svc: Service) -> None:
+    """A distro package keeps the upstream version and backports the fix, so
+    a version-only match with nothing to run is probably already patched. One
+    with an exploit on disk or a module stays: that is worth the test."""
+    distro = distro_of(svc)
+    if not distro:
+        return
+    for f in svc.findings:
+        if f.confidence not in (Confidence.CONFIRMED, Confidence.PROBABLE) or f.source != "NVD":
+            continue
+        if any(e.edb_id or e.is_metasploit for e in f.exploits):
+            continue
+        f.backport = distro
+
+
 def enrich_service(svc: Service, *, offline: bool = False,
                    include_not_applicable: bool = False) -> None:
     """Populate svc.findings (CVEs, ranked) and svc.exploits (product-level
@@ -476,6 +618,11 @@ def enrich_service(svc: Service, *, offline: bool = False,
         svc.access = "open shell, no login (nmap matched a bind-shell banner)"
     svc.default_creds, svc.default_creds_source = creds.for_service(
         svc.product, svc.name, tuple(a["product"] for a in svc.apps if not a.get("client")))
+    if windows_smb_banner(svc):
+        svc.findings = []
+        _smb_os_leads(svc, offline=offline)
+        _script_findings(svc, offline=offline)       # a smb-vuln-* VULNERABLE confirms the lead
+        return
     if not svc.product:
         _enrich_apps(svc, offline=offline, include_not_applicable=include_not_applicable)
         _script_findings(svc, offline=offline)
@@ -519,10 +666,18 @@ def enrich_service(svc: Service, *, offline: bool = False,
             # words removed and CamelCase split ('HttpFileServer httpd 2.3')
             ver_part = q[len(svc.product):]
             for variant in nvd._query_variants(svc.product)[1:]:
-                exs = exploitdb.by_query(variant + ver_part)
+                # a split name ('Open SMTPD') matches any title with 'Open' and
+                # the version (OpenCart, OpenSLP 2.0.0): keep titles that carry
+                # every word of the variant
+                words = re.findall(r"[a-z]{3,}", variant.lower())
+                exs = [e for e in exploitdb.by_query(variant + ver_part)
+                       if all(w in (e.title or "").lower() for w in words)]
                 if exs:
                     break
+        exs = [e for e in exs if names_product(e.title, svc.product) and not other_product(e.title, svc.product)
+               and (not (cv and looks_like_version(cv)) or title_fits(e.title, cv))]
         exs.sort(key=lambda e: (0 if hot.search(e.title) else 1, 0 if e.is_metasploit else 1))
         svc.exploits = exs[:10]
     _exploit_title_leads(svc, offline=offline)
     _script_findings(svc, offline=offline)
+    _mark_backports(svc)

@@ -180,6 +180,23 @@ def cmd_scan(argv: list[str]) -> int:
                     h.services.append(svc)
             sources.append("snmp-check")
 
+    # stage 1d — Samba that -sV only ranged ("3.X - 4.X"): smb-os-discovery
+    # (safe) names the exact version; a saved scan may already carry it
+    for h in result.hosts:
+        smbs = [s for s in h.services if nmap.samba_range(s)]
+        if not smbs:
+            continue
+        text = next((s.scripts.get("smb-os-discovery", "") for s in h.services if s.scripts.get("smb-os-discovery")), "")
+        if not text and not a.no_fp and policy.allows("nmap_service_scan"):
+            print(f"[*] Samba version: -sV gave a range on {h.ip}, asking smb-os-discovery", file=sys.stderr)
+            text = nmap.smb_os_discovery(h.ip, ",".join(str(s.port) for s in smbs))
+        ver = nmap.samba_version(text)
+        if ver:
+            print(f"[i] {h.ip} Samba {ver} (smb-os-discovery)", file=sys.stderr)
+            for s in smbs:
+                s.notes.append(f"version {ver} from nmap smb-os-discovery; -sV only gave '{s.version}'")
+                s.version = ver
+
     if a.nxc:
         from .discovery import nxc as nxc_out
         got = nxc_out.apply(result.hosts, open(a.nxc, errors="replace").read())

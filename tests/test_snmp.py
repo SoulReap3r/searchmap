@@ -82,3 +82,92 @@ def test_auth_bypass_that_only_reads_is_a_file_read():
     assert classify_impact(["CWE-287"], "AV:N/AC:L/Au:N/C:P/I:N/A:N", desc) == "file read"
     # a real bypass that lets you change things stays a bypass
     assert classify_impact(["CWE-287"], "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "authentication bypass") == "auth bypass"
+
+
+def test_client_side_and_distro_backports_are_held_back():
+    from smap.core.models import CveFinding, Confidence, ExploitRef, Service
+    from smap.intelligence import engine
+    client = CveFinding("CVE-2020-12062", description="The scp client in OpenSSH 8.2 incorrectly sends duplicate responses")
+    agent = CveFinding("CVE-2023-38408", description="The PKCS#11 feature in ssh-agent in OpenSSH before 9.3p2")
+    server = CveFinding("CVE-2018-10933", description="A vulnerability was found in libssh's server-side state machine")
+    assert client.client_side and agent.client_side and not server.client_side
+    svc = Service(22, "tcp", "ssh", product="OpenSSH", version="8.2p1 Ubuntu 4ubuntu0.13")
+    bare = CveFinding("CVE-2026-123158", confidence=Confidence.PROBABLE)
+    armed = CveFinding("CVE-2016-10010", confidence=Confidence.PROBABLE,
+                       exploits=[ExploitRef(title="x", edb_id="40962", source="exploit-db")])
+    svc.findings = [bare, armed]
+    engine._mark_backports(svc)
+    assert bare.backport == "Ubuntu" and armed.backport == ""          # an exploit on disk is worth the test
+    assert engine.distro_of(Service(445, "tcp", "netbios-ssn", product="Samba smbd", version="3.0.20-Debian")) == "Debian"
+    assert engine.distro_of(Service(80, "tcp", "http", product="Apache httpd", version="2.4.41", extrainfo="(Ubuntu)")) == "Ubuntu"
+    assert engine.distro_of(Service(22, "tcp", "ssh", product="OpenSSH", version="7.4")) == ""
+
+
+def test_exploit_titles_for_other_products_of_the_vendor_are_dropped():
+    from smap.intelligence.engine import other_product as o
+    assert o("Apache + PHP < 5.3.12 / < 5.4.2 - cgi-bin Remote Code Execution (RCE)", "Apache httpd")
+    assert o("Apache Tomcat < 9.0.1 (Beta) / < 8.5.23 - JSP Upload Bypass", "Apache httpd")
+    assert o("Webfroot Shoutbox < 2.32 (Apache) - Local File Inclusion", "Apache httpd")
+    assert o("Apache Struts 2.3 - RCE", "Apache Tomcat/Coyote JSP engine")
+    for title, product in (("Apache HTTP Server 2.4.49 - Path Traversal", "Apache httpd"),
+                           ("Apache mod_ssl < 2.8.7 OpenSSL - 'OpenFuck.c' Remote Buffer Overflow", "Apache httpd"),
+                           ("Rejetto HttpFileServer 2.3.x - Remote Command Execution (3)", "HttpFileServer httpd"),
+                           ("Samba 3.0.20 < 3.0.25rc3 - 'Username' map script' Command Execution", "Samba smbd"),
+                           ("OpenSSH 2.3 < 7.7 - Username Enumeration", "OpenSSH"),
+                           ("ProFTPd 1.3.5 - 'mod_copy' Command Execution (Metasploit)", "ProFTPD")):
+        assert not o(title, product), title
+
+
+def test_windows_smb_banner_maps_build_to_smb_bugs(monkeypatch):
+    from smap.core.models import Service, CveFinding
+    from smap.intelligence import engine
+    monkeypatch.setattr(engine, "_lead_finding",
+                        lambda cid, comp, offline, evidence: CveFinding(cid, evidence=[evidence]))
+    def leads(prod, port=445, name="microsoft-ds"):
+        s = Service(port, "tcp", name, product=prod, host_ip="10.0.0.7")
+        engine.enrich_service(s, offline=True)
+        return [f.cve_id for f in s.findings], s
+    assert leads("Windows 7 Professional 7601 Service Pack 1 microsoft-ds")[0] == ["CVE-2017-0144"]
+    assert set(leads("Windows Server (R) 2008 Standard 6001 Service Pack 1 microsoft-ds")[0]) == {"CVE-2009-3103", "CVE-2017-0144"}
+    assert set(leads("Windows XP microsoft-ds")[0]) == {"CVE-2008-4250", "CVE-2017-0144"}
+    assert leads("Windows Server 2019 Standard 17763 microsoft-ds")[0] == []       # patched line
+    assert leads("Microsoft Windows netbios-ssn", 139, "netbios-ssn")[0] == []    # no build: nothing, not junk
+    cves, s = leads("Windows Server 2016 Standard 14393 microsoft-ds")
+    assert cves == ["CVE-2017-0144"] and "smb-vuln-ms17-010 10.0.0.7" in s.findings[0].missing_evidence[0]
+
+
+def test_title_fits_version():
+    from smap.intelligence.engine import title_fits as tf
+    assert not tf("Apache HTTP Server 2.4.49 - Path Traversal", "2.4.41")
+    assert tf("Apache HTTP Server 2.4.49 - Path Traversal", "2.4.49")
+    assert not tf("OpenSSH 2.3 < 7.7 - Username Enumeration", "8.2p1")
+    assert tf("OpenSSH 2.3 < 7.7 - Username Enumeration", "4.7p1")
+    assert tf("vsftpd 2.3.4 - Backdoor Command Execution", "2.3.4")
+    assert not tf("vsftpd 2.3.4 - Backdoor Command Execution", "3.0.3")
+    assert tf("Rejetto HttpFileServer 2.3.x - Remote Command Execution", "2.3")
+    assert tf("DistCC Daemon - Command Execution", "1")          # no version: kept
+
+
+def test_no_exploits_header_without_exploits():
+    from rich.console import Console
+    from smap.core.models import Service, ExploitRef
+    from smap.policies.exam import Policy
+    from smap.reporting import terminal
+    c = Console(record=True, width=120)
+    s = Service(22, "tcp", "ssh", product="OpenSSH", version="8.2p1", host_ip="10.0.0.1")
+    terminal._render_service(c, s, Policy("exam"), 6)
+    assert "EXPLOITS" not in c.export_text()
+    s.exploits = [ExploitRef(title="OpenSSH 2.3 < 7.7 - Username Enumeration", edb_id="45233", source="exploit-db")]
+    terminal._render_service(c, s, Policy("exam"), 6)
+    assert "EXPLOITS" in c.export_text()
+
+
+def test_samba_range_and_smb_os_discovery_version():
+    from smap.core.models import Service
+    from smap.discovery import nmap
+    assert nmap.samba_range(Service(445, "tcp", "netbios-ssn", product="Samba smbd", version="3.X - 4.X"))
+    assert not nmap.samba_range(Service(445, "tcp", "netbios-ssn", product="Samba smbd", version="3.0.20-Debian"))
+    assert not nmap.samba_range(Service(445, "tcp", "microsoft-ds", product="Windows 7 Professional 7601 microsoft-ds"))
+    out = "\n  OS: Unix (Samba 3.0.20-Debian)\n  Computer name: metasploitable\n"
+    assert nmap.samba_version(out) == "3.0.20-Debian"
+    assert nmap.samba_version("OS: Windows 6.1 (Windows 7 Professional)") == ""

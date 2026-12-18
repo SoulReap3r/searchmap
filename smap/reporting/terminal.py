@@ -104,6 +104,22 @@ def _fmt_cred(c: str) -> str:
     return c
 
 
+def _say(c: Console, markup: str, indent: int = 4) -> None:
+    """A long sentence that wraps under itself, not back to column 0."""
+    c.print(Padding(Text.from_markup(markup), (0, 0, 0, indent)))
+
+
+def _off_by_default(f) -> bool:
+    """Rows the default view leaves out (-v shows them): no affected versions
+    in NVD, DoS, a client-side bug, a distro package's probable backport."""
+    return bool(f.weak or f.is_dos or f.client_side or f.backport)
+
+
+_TRACKER = {"Ubuntu": "https://ubuntu.com/security/{cve}",
+            "Debian": "https://security-tracker.debian.org/tracker/{cve}",
+            "Red Hat/CentOS": "https://access.redhat.com/security/cve/{cve}"}
+
+
 def _field(c: Console, label: str, value: str, label_style: str = "dim") -> None:
     """One labelled line of a port block. A long value wraps under itself,
     not back to the left edge (a 200-char sysDescr used to run to column 0)."""
@@ -358,7 +374,7 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     # default view = high/critical only; -v reveals medium/low ("deep results")
     # weak (no affected versions in NVD) and DoS (no shell, off-limits on the
     # exam) stay behind -v, as they already do in the attack surface
-    shown = applicable if verbose else [f for f in applicable if _hi_sev(f) and not f.weak and not f.is_dos]
+    shown = applicable if verbose else [f for f in applicable if _hi_sev(f) and not _off_by_default(f)]
     if applicable:
         _cve_table(c, svc, applicable, shown, max_cves, verbose)
         if svc.port_leads:
@@ -425,6 +441,20 @@ def _version_hint(c: Console, svc: Service) -> None:
     c.print(f"      [dim]re-check:[/] --set {svc.port}='{svc.product} <version>'")
 
 
+def _backport_note(c: Console, applicable: list, verbose: bool) -> None:
+    """Say once per port why distro-package matches were held back, and how
+    to check one: the distro tracker, not the upstream version."""
+    bp = [f for f in applicable if f.backport]
+    if not bp:
+        return
+    distro = bp[0].backport
+    url = _TRACKER.get(distro, "")
+    ex = url.format(cve=bp[0].cve_id) if url else f"{distro}'s security tracker"
+    _say(c, f"[yellow]⚠ {distro} package:[/] [dim]{distro} backports fixes without changing the upstream "
+            f"version, so {len(bp)} version-only match(es) with nothing to run are probably patched"
+            f"{'' if verbose else ' (-v lists them)'}. Check one: {ex}[/]")
+
+
 def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
                max_cves: int, verbose: bool) -> None:
     # count what the table shows (-v: everything), so "2 confirmed" never
@@ -444,9 +474,10 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
         parts.append(f"[dim]{dos} DoS[/]")
     if not shown:
         # nothing left after the default filter: one line, not a header and an apology
-        _label(c, "CVES", f"[dim]none usable · {len(applicable)} hidden: medium/low, weak, DoS (-v)[/]")
+        _label(c, "CVES", f"[dim]none usable · {len(applicable)} hidden: medium/low, weak, DoS, client-side, distro-patched (-v)[/]")
+        _backport_note(c, applicable, verbose)
         return
-    tail = f"  [dim]· {hidden} more hidden: medium/low, weak, DoS (-v)[/]" if hidden and not verbose else ""
+    tail = f"  [dim]· {hidden} more hidden: medium/low, weak, DoS, client-side, distro-patched (-v)[/]" if hidden and not verbose else ""
     _label(c, "CVES", f"{' · '.join(parts)}{tail}")
 
     # if the version couldn't be matched (build number), say it ONCE, not per row
@@ -478,14 +509,15 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
         kev = [Text("KEV", style="bold red") if f.kev else Text("", style="dim")] if verbose else []
         t.add_row(
             Text(f.cve_id + " !!", style="bold magenta") if f.go_first else f.cve_id,
-            _conf_label(f),
-            _impact_label(f),
+            _conf_label(f) + (Text(" distro?", style="yellow") if f.backport else Text("")),
+            _impact_label(f) if not f.client_side else Text("client-side", style="dim"),
             cvss,
             *kev,
             _exp_cell(f),
             Text((f"[{f.component}] " if f.component else "") + _short(f.description), style="grey70"),
         )
     c.print(Padding(t, (0, 0, 0, 4)))
+    _backport_note(c, applicable, verbose)
     if len(shown) > max_cves:
         c.print(f"    [dim]… +{len(shown)-max_cves} more high/critical (--format html for all)[/]")
 
@@ -621,6 +653,10 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                     continue
                 if not verbose and f.weak:      # no version bound in NVD: not a lead
                     continue
+                # a client-side bug cannot be reached by attacking this port, and
+                # a distro package's version-only match is probably backported
+                if not verbose and (f.client_side or f.backport):
+                    continue
                 if not verbose and not _hi_sev(f):
                     continue
                 # RANKING CHANGE 2026-12-03 (revertable): a DoS cannot give a
@@ -657,8 +693,8 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
     if not any_cve:
         leads = [f"{h.ip}:{s.port} ({s.product or s.name})"
                  for h in result.hosts for s in h.services if s.exploits or s.enum_steps]
-        c.print("  [dim]no version-matched CVEs — work enumeration on:[/] " + ", ".join(leads[:10])
-                if leads else "  [dim]no high-signal findings — work the enumeration steps above[/]")
+        _say(c, "[dim]no version-matched CVEs — work enumeration on:[/] " + ", ".join(leads[:10])
+             if leads else "[dim]no high-signal findings — work the enumeration steps above[/]", 2)
         for h in result.hosts:
             if any(s.default_creds or s.creds_tested or s.access for s in h.services):
                 c.print(f"\n  [bold cyan]{h.ip}[/]")
@@ -712,9 +748,9 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         if not any(e.edb_id or e.is_metasploit for f in finds[:per_host] for e in f.exploits):
             # version matches with nothing to run: on the corpus this is
             # mostly a box whose way in is not a CVE at all
-            c.print("    [bold yellow]no ready exploit for any of these[/] (no Exploit-DB file, no Metasploit module). "
-                    "A CVE is probably not the way in here:")
-            c.print("    [yellow]work misconfiguration and credentials next[/] - the NEXT STEPS under each port.")
+            _say(c, "[bold yellow]no ready exploit for any of these[/] (no Exploit-DB file, no Metasploit module). "
+                    "A CVE is probably not the way in here: [yellow]work misconfiguration and credentials next[/] "
+                    "- the NEXT STEPS under each port.")
         if len(finds) > per_host:
             c.print(f"    [dim]… +{len(finds)-per_host} more on this host (-v / --format html)[/]")
         _creds_block(c, h)
@@ -747,7 +783,8 @@ def _key(c: Console, full: bool = False) -> None:
             "[dark_orange3]file read[/] · [yellow]info leak[/] · [yellow]XSS[/] · [dim]DoS[/]")
     c.print("          [dim]? = CWE and vector disagree, read the advisory.  DoS = no shell, off-limits on the exam[/]")
     if not full:
-        c.print("  [bold magenta]!![/]      [magenta]go here first[/]: access that already works (an open shell, SNMP 'public' answered), or a CVE with version confirmed, no login, gives access, proven exploit")
+        _field(c, "!!", "[magenta]go here first[/]: access that already works (an open shell, SNMP 'public' "
+               "answered), or a CVE with version confirmed, no login, gives access, proven exploit", "bold magenta")
         c.print("  [dim]full key (need, exp, exploit, KEV, ranking): searchmap --help[/]")
         c.print()
         return

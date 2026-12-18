@@ -7,6 +7,7 @@ harvested so they can be cross-referenced with the intelligence engine.
 from __future__ import annotations
 import re
 import shutil
+import os
 import subprocess
 from typing import Iterable
 
@@ -48,6 +49,40 @@ def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
     except (subprocess.TimeoutExpired, KeyboardInterrupt):
         pass
     return xml_out
+
+
+_SAMBA_VER = re.compile(r"Samba (\d+\.\d+(?:\.\d+)?[\w.~+-]*)")
+
+
+def samba_range(svc) -> bool:
+    """-sV gave Samba a range ('3.X - 4.X'), not a version: every CVE for it is
+    then a guess, and the real one (usermap_script on 3.0.20) sinks."""
+    return "samba" in (svc.product or "").lower() and not re.match(r"^\d+\.\d+\.\d+", svc.version or "")
+
+
+def samba_version(text: str) -> str:
+    m = _SAMBA_VER.search(text or "")
+    return m.group(1) if m else ""
+
+
+def smb_os_discovery(ip: str, ports: str = "139,445", timeout: int = 120) -> str:
+    """nmap's smb-os-discovery (default/discovery/safe) for one host: its
+    output text, which names the exact Samba version."""
+    import tempfile
+    fd, xml = tempfile.mkstemp(prefix="searchmap_smb_", suffix=".xml")
+    os.close(fd)
+    try:
+        subprocess.run(["nmap", "-Pn", "-n", "-p", ports, "--script", "smb-os-discovery", "-oX", xml, ip],
+                       timeout=timeout, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for h in ingest(xml):
+            for s in h.services:
+                if s.scripts.get("smb-os-discovery"):
+                    return s.scripts["smb-os-discovery"]
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    finally:
+        os.unlink(xml)
+    return ""
 
 
 def ingest(path: str) -> list[Host]:

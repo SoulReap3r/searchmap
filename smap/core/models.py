@@ -91,6 +91,12 @@ _DESC_IMPACT = [
 ]
 
 
+_CLIENT_SIDE = re.compile(
+    r"\b(?:scp|sftp|ssh|ftp|smb|rdp) client\b|\bssh-agent\b|\bssh-add\b|\bssh-keygen\b|"
+    r"\bmalicious (?:ssh |sftp |smb |ftp |rdp |remote |rogue )?server\b|\bconnects? to an? (?:malicious|rogue|attacker)",
+    re.I)
+
+
 def classify_impact(cwes, vector: str, description: str) -> str:
     """One word for what the attacker gets. CWE first, CVSS vector second,
     description phrases last. Returns '—' when nothing says."""
@@ -197,6 +203,16 @@ class CveFinding:
     # The application this finding belongs to when it is not the port's main
     # product (a CMS found behind nginx). Empty = the port's own product.
     component: str = ""
+    # Set when the port runs a distro package (Ubuntu/Debian/RHEL...) and this
+    # is a version-only match with nothing to run: distros backport fixes
+    # without changing the upstream version, so it is probably patched.
+    backport: str = ""
+
+    @property
+    def client_side(self) -> bool:
+        """The bug is in a client (scp/ssh/sftp client, ssh-agent) or needs you
+        to connect to a malicious server: scanning the server cannot reach it."""
+        return bool(_CLIENT_SIDE.search(self.description or ""))
 
     @property
     def nvd_url(self) -> str:

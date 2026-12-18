@@ -251,7 +251,8 @@ def attack_surface(services):
     for s in services:
         lead_only = s.confidence != "HIGH"
         for f in s.findings:
-            if f.confidence == Confidence.NOT_APPLICABLE or not hi(f) or f.is_dos or f.weak:
+            if (f.confidence == Confidence.NOT_APPLICABLE or not hi(f) or f.is_dos or f.weak
+                    or f.client_side or f.backport):
                 continue
             if lead_only and not (f.kev or any(e.edb_id or e.is_metasploit for e in f.exploits)):
                 continue
