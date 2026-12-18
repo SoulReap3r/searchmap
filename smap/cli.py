@@ -282,15 +282,23 @@ def cmd_scan(argv: list[str]) -> int:
           f"{' (offline cache)' if a.offline else ''}", file=sys.stderr)
     from .protocols import registry
     engine.share_versions(services)
+    # services are independent: look them up side by side. NVD stays inside
+    # its rate limit (core/http throttles per host under a lock); searchsploit
+    # and cache reads are what this saves time on.
+    import threading as _threading
+    done_n, lock = [0], _threading.Lock()
     with _status("correlating") as st:
-        for i, svc in enumerate(services, 1):
-            if st:
-                st.update(f"correlating {i}/{len(services)}: {svc.host_ip} {svc.port}/{svc.proto} "
-                          f"{(svc.product or svc.name)[:40]}")
+        def one(svc):
             engine.enrich_service(svc, offline=a.offline, include_not_applicable=a.show_all)
             recommend.for_service(svc)
-            svc.enum_steps = registry.build_steps(svc, has_creds=a.deep_enum,
-                                                  lab=(a.profile == "lab"))
+            svc.enum_steps = registry.build_steps(svc, has_creds=a.deep_enum, lab=(a.profile == "lab"))
+            with lock:
+                done_n[0] += 1
+                if st:
+                    st.update(f"correlating {done_n[0]}/{len(services)} services · last: {svc.host_ip} "
+                              f"{svc.port}/{svc.proto} {(svc.product or svc.name)[:30]}")
+        with ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
+            list(pool.map(one, services))
     for src in ("NVD", "CISA-KEV", "Exploit-DB"):
         sources.append(src)
     T["correlate"] = _time.time() - t0

@@ -194,7 +194,13 @@ def _need_col(f, svc) -> str:
     return base
 
 
-_NOISE_PORTS = {5040, 7680}
+# Windows background services on fixed ports: real, but rarely a way in. They
+# are named in the report so a bare "7680/pando-pub" (nmap's port-table guess)
+# does not read as an unidentified service being ignored.
+_NOISE_PORTS = {
+    5040: "Windows Connected Devices Platform (CDP) service",
+    7680: "Windows Delivery Optimization (peer-to-peer update sharing)",
+}
 
 
 _GENERIC_WORDS = {"microsoft", "apache", "oracle", "ibm", "the", "gnu", "open", "linux"}
@@ -292,6 +298,12 @@ def render(result: ScanResult, policy: Policy, *, show_all: bool = False,
             # identify, and on a lab box that is often the way in. Say how to
             # look at it. Ephemeral RPC ports and Windows background noise
             # (5040 CDP, 7680 Delivery Optimisation) are skipped.
+            windows = any(s.os_family == "windows" for s in host.services)
+            known = [s for s in unnamed if windows and s.port in _NOISE_PORTS]
+            for s in known:
+                guess = f" · nmap's '{s.name}' is only its port-table guess" if s.name else ""
+                c.print(f"    [cyan]{s.port:<6}[/] {_NOISE_PORTS[s.port]}: background service, "
+                        f"rarely a way in[dim]{guess}[/]")
             odd = [s for s in unnamed if s.port < 49152 and s.port not in _NOISE_PORTS]
             if odd:
                 c.print("    [bold]unidentified[/] [dim]· banner-grab each, then searchsploit the product[/]")
