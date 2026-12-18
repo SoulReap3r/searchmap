@@ -88,8 +88,17 @@ BUILTIN: dict[str, list[str]] = {
     "vsftpd":                  ["anonymous:", "ftp:ftp"],
     "proftpd":                 ["anonymous:", "ftp:ftp"],
     "vnc":                     [],
-    "oracle":                  ["system:manager", "sys:change_on_install", "scott:tiger"],
-    "oracle-tns":              ["system:manager", "sys:change_on_install", "scott:tiger"],
+    # Oracle DB only: a bare "oracle" key also hit GlassFish and WebLogic
+    "oracle tns":              ["system:manager", "sys:change_on_install", "scott:tiger"],
+    "oracle database":         ["system:manager", "sys:change_on_install", "scott:tiger"],
+    "oracle db":               ["system:manager", "sys:change_on_install", "scott:tiger"],
+    "glassfish":               ["admin:", "admin:adminadmin"],
+    "prtg":                    ["prtgadmin:prtgadmin"],
+    "gerapy":                  ["admin:admin"],
+    "hp power manager":        ["admin:admin"],
+    "h2 console":              ["sa:"],
+    "h2 database":             ["sa:"],
+    "servicedesk":             ["administrator:administrator"],
     "apache activemq":         ["admin:admin"],
     "apache airflow":          ["airflow:airflow"],
     "portainer":               [],
@@ -293,6 +302,38 @@ def lookup(product: str, exact: bool = False) -> tuple[list[str], str]:
         return cur + extra, "+".join(n for n, got in (("curated", cur), (FEED_SOURCE, extra)) if got)
     gen = generic_defaults(product, exact)
     return gen, (GENERIC_SOURCE if gen else "")
+
+
+def for_service(product: str, name: str = "", apps: tuple[str, ...] = ()) -> tuple[list[str], str]:
+    """Everything a port's evidence points at, most specific first: apps found
+    on it (page title, headers, extrainfo; Jenkins behind a Jetty banner), the
+    banner product, then the bare service name when it is a protocol with
+    defaults of its own (any FTP server gets anonymous). Generic umbrella rows
+    only when all of those came back empty."""
+    out: list[str] = []
+    used: list[str] = []
+
+    def take(creds: list[str], src: str) -> None:
+        new = [c for c in creds if c not in out]
+        out.extend(new)
+        if new:
+            used.extend(x for x in src.split("+") if x not in used)
+
+    for app in apps:
+        cur = defaults_for(app)
+        take(cur, "curated")
+        take(feed_defaults(app), FEED_SOURCE)
+    if product:
+        take(defaults_for(product), "curated")
+        take(feed_defaults(product), FEED_SOURCE)
+    if name:
+        take(defaults_for(name, exact=True), "curated")
+        take(feed_defaults(name, exact=True), FEED_SOURCE)
+    if out:
+        return out, "+".join(used)
+    if product:
+        return lookup(product)
+    return lookup(name, exact=True) if name else ([], "")
 
 
 def search(keyword: str) -> list[tuple[str, str, str]]:

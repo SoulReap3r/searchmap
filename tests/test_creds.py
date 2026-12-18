@@ -191,3 +191,34 @@ def test_no_creds_reason_says_it_was_checked(tmp_path, monkeypatch):
     _with_feed(tmp_path, monkeypatch)
     assert creds.no_creds_reason("OpenSSH") == "none known · checked curated + DefaultCreds"
     assert creds.no_creds_reason("Microsoft Windows RPC").startswith("n/a")
+
+
+def test_for_service_uses_apps_found_on_the_port(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
+    # Jenkins only known from its X-Jenkins header, Jetty in the banner
+    out, src = creds.for_service("Jetty", "http", ("jenkins", "hudson"))
+    assert out[:2] == ["admin:admin", "admin:password"] and src == "curated"
+    # HP Power Manager only known from the page title (Kevin)
+    assert creds.for_service("GoAhead WebServer", "http", ("HP Power Manager",))[0] == ["admin:admin"]
+    # a page title that names nothing adds nothing
+    assert creds.for_service("nginx", "http", ("Access The Event",)) == ([], "")
+
+
+def test_for_service_adds_protocol_defaults_from_the_service_name(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
+    assert creds.for_service("zFTPServer", "ftp")[0][0] == "anonymous:"
+    assert creds.for_service("zFTPServer", "ftp-proxy") == ([], "")
+
+
+def test_for_service_generic_only_when_nothing_specific(tmp_path, monkeypatch):
+    _with_feed(tmp_path, monkeypatch)
+    assert creds.for_service("Apache httpd", "http") == (["admin:jboss4"], creds.GENERIC_SOURCE)
+    assert creds.for_service("Apache httpd", "http", ("Drupal",)) == (["admin:admin"], "curated")
+
+
+def test_oracle_db_creds_stay_on_the_database():
+    assert "scott:tiger" in creds.defaults_for("Oracle TNS listener")
+    assert "scott:tiger" in creds.defaults_for("Oracle Database Server")
+    assert "scott:tiger" not in creds.defaults_for("Oracle GlassFish")
+    assert "scott:tiger" not in creds.defaults_for("Oracle WebLogic Server")
+    assert creds.defaults_for("Oracle GlassFish")[0] == "admin:"
