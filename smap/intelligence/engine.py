@@ -470,6 +470,10 @@ def enrich_service(svc: Service, *, offline: bool = False,
     # service name still names the software, and its defaults still apply.
     # Set before the early return so a bare service still shows its creds.
     apply_pairings(svc)
+    # nmap names every open-shell banner "bindshell" (sh, bash, cmd.exe, root
+    # shells); its "backdoor" trojans often ask for a password, so not those
+    if svc.name == "bindshell":
+        svc.access = "open shell, no login (nmap matched a bind-shell banner)"
     svc.default_creds, svc.default_creds_source = creds.for_service(
         svc.product, svc.name, tuple(a["product"] for a in svc.apps if not a.get("client")))
     if not svc.product:

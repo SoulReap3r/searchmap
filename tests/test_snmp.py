@@ -57,3 +57,19 @@ def test_to_service():
     assert (s.port, s.proto, s.name, s.state) == (161, "udp", "snmp", "open") and s.creds_tested
     u = snmp.to_service("10.0.0.1", "open|filtered", "")
     assert u.state == "open|filtered" and "onesixtyone" in u.notes[0]
+
+
+def test_bindshell_is_access_with_no_login():
+    from smap.core.models import Service
+    from smap.intelligence import engine
+    for prod, extra in (("Metasploitable root shell", ""), ("bind shell", "**BACKDOOR**"),
+                        ("Microsoft Windows cmd.exe", "**BACKDOOR**")):
+        s = Service(1524, "tcp", "bindshell", product=prod, extrainfo=extra, host_ip="10.0.0.9")
+        engine.enrich_service(s, offline=True)
+        assert s.access.startswith("open shell"), prod
+    rsh = Service(514, "tcp", "shell", product="Netkit rshd", host_ip="10.0.0.9")
+    engine.enrich_service(rsh, offline=True)
+    assert rsh.access == ""                     # rsh wants trust or a password
+    trojan = Service(1243, "tcp", "backdoor", product="Subseven backdoor", extrainfo="**BACKDOOR**")
+    engine.enrich_service(trojan, offline=True)
+    assert trojan.access == ""                  # many ask for a password

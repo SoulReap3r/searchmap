@@ -365,6 +365,7 @@ class Service:
     default_creds: list[str] = field(default_factory=list)   # known defaults to try
     default_creds_source: str = ""                            # 'curated' or the fallback feed
     creds_tested: list[str] = field(default_factory=list)     # lab-only --creds-test hits
+    access: str = ""                                          # access with no login at all (nmap 'bindshell')
     notes: list[str] = field(default_factory=list)
     # nmap NSE script output for this port, {script id: output}
     scripts: dict = field(default_factory=dict)
