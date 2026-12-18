@@ -15,6 +15,7 @@ DEMOTE_CONDITIONAL = True     # 'likely' + advisory names a precondition + no us
 MSF_RANK_BONUS = True         # an 'excellent'-ranked Metasploit exploit module +2
 DEMOTE_LOCAL = True           # confirmed/likely but needs a shell already (AV:L/AV:P) -> tier 1
 PROMOTE_EXPLOIT_LEADS = True  # unverified, unauth network RCE-class, exploit on disk or msf module -> tier 0
+PROMOTE_GO_FIRST = True       # a !! (go_first) finding ranks above every other tier
 
 _CONDITION = re.compile(
     r"\bwhen\b[^.]{0,80}\b(?:is|are)\s+(?:used|enabled|configured|set)|non-default|not the default|"
@@ -119,6 +120,12 @@ def _impact_word(cwes, c, i, a, scope_dos, description) -> str:
         # crash: trust the vector, it is the scored outcome
         if scope_dos and word in ("RCE", "crash/RCE?"):
             return "DoS"
+        # an access-control CWE whose vector changes nothing (I:N, A:N) is a
+        # read, not a way in: Webmin CVE-2012-2983 "does not perform an
+        # authorization check ... read arbitrary files" was ranked !! #1
+        if word == "auth bypass" and i == "N" and a == "N" and c in ("L", "P", "H"):
+            return "file read" if re.search(r"\bfiles?\b|read arbitrary|traversal",
+                                            description or "", re.I) else "info leak"
         return word
     if scope_dos:
         return "DoS"
@@ -254,8 +261,8 @@ class CveFinding:
         """Everything we can know from a scan lines up: the version is inside
         the affected range (or an nmap script tested it), it needs no login
         and no user to click, it gives access, and a ready exploit exists.
-        A display marker only - it does not change the ranking, and it is
-        not a guarantee: patches, config and firewalls are not in a banner."""
+        It ranks first (PROMOTE_GO_FIRST) and is marked !!. It is not a
+        guarantee: patches, config and firewalls are not in a banner."""
         v = self.cvss_vector or ""
         return (self.confidence == Confidence.CONFIRMED and not self.weak and not self.is_dos
                 and "AV:N" in v and ("PR:N" in v or "Au:N" in v) and "UI:R" not in v
@@ -317,6 +324,12 @@ class CveFinding:
             tier = 0
         if self.is_dos:
             tier = max(tier, 3)
+        # RANKING CHANGE 2026-12-18 (revertable, measured): the row marked !!
+        # "go here first" sat at #6 on a real 30-service Metasploitable 2 scan,
+        # under unverified leads that PROMOTE_EXPLOIT_LEADS lifts into tier 0.
+        # A marker that says go here first must rank first.
+        if PROMOTE_GO_FIRST and tier == 0 and self.go_first:
+            tier = -1
         return (tier, -self.actionability)
 
 

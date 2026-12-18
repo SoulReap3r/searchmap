@@ -196,6 +196,41 @@ BOXES = [
     ("H CONTROL headers that name no application", None,
      [S(80, "http", "nginx", "1.18.0", headers={"Server": "nginx/1.18.0", "Via": "1.1 google", "X-Request-Id": "8f1c2a",
                                                 "X-Frame-Options": "DENY", "Content-Type": "text/html; charset=utf-8"})]),
+    # ---- real scan (2026-12-18): Metasploitable 2 on the user's Proxmox,
+    # nmap -sV -sC -p- as searchmap runs it. 30 services: the size where the
+    # !! vsftpd backdoor sank to #7 under unverified leads. Any of its four
+    # unauthenticated backdoor CVEs is a correct way in.
+    ("R metasploitable2 (real scan, 30 services)", ["CVE-2011-2523", "CVE-2010-2075", "CVE-2004-2687", "CVE-2007-2447"],
+     [S(21, 'ftp', 'vsftpd', '2.3.4'),
+      S(22, 'ssh', 'OpenSSH', '4.7p1 Debian 8ubuntu1', extrainfo='protocol 2.0'),
+      S(23, 'telnet', 'Linux telnetd', ''),
+      S(25, 'smtp', 'Postfix smtpd', ''),
+      S(53, 'domain', 'ISC BIND', '9.4.2'),
+      S(80, 'http', 'Apache httpd', '2.2.8', extrainfo='(Ubuntu) DAV/2'),
+      S(111, 'rpcbind', '', '2', extrainfo='RPC #100000'),
+      S(139, 'netbios-ssn', 'Samba smbd', '3.X - 4.X', extrainfo='workgroup: WORKGROUP'),
+      S(445, 'netbios-ssn', 'Samba smbd', '3.X - 4.X', extrainfo='workgroup: WORKGROUP'),
+      S(512, 'exec', 'netkit-rsh rexecd', ''),
+      S(513, 'login', '', ''),
+      S(514, 'shell', 'Netkit rshd', ''),
+      S(1099, 'java-rmi', 'GNU Classpath grmiregistry', ''),
+      S(1524, 'bindshell', 'Metasploitable root shell', ''),
+      S(2049, 'nfs', '', '2-4', extrainfo='RPC #100003'),
+      S(2121, 'ftp', 'ProFTPD', '1.3.1'),
+      S(3306, 'mysql', 'MySQL', '5.0.51a-3ubuntu5'),
+      S(3632, 'distccd', 'distccd', 'v1', extrainfo='(GNU) 4.2.4 (Ubuntu 4.2.4-1ubuntu4)'),
+      S(5432, 'postgresql', 'PostgreSQL DB', '8.3.0 - 8.3.7'),
+      S(5900, 'vnc', 'VNC', '', extrainfo='protocol 3.3'),
+      S(6000, 'X11', '', '', extrainfo='access denied'),
+      S(6667, 'irc', 'UnrealIRCd', ''),
+      S(6697, 'irc', 'UnrealIRCd', ''),
+      S(8009, 'ajp13', 'Apache Jserv', '', extrainfo='Protocol v1.3'),
+      S(8180, 'http', 'Apache Tomcat/Coyote JSP engine', '1.1'),
+      S(8787, 'drb', 'Ruby DRb RMI', '', extrainfo='Ruby 1.8; path /usr/lib/ruby/1.8/drb'),
+      S(40384, 'nlockmgr', '', '1-4', extrainfo='RPC #100021'),
+      S(42655, 'mountd', '', '1-3', extrainfo='RPC #100005'),
+      S(44691, 'status', '', '1', extrainfo='RPC #100024'),
+      S(57848, 'java-rmi', 'GNU Classpath grmiregistry', '')]),
     # ---- no CVE foothold: what gets promoted when nothing should be?
     ("CONTROL modern linux web", None,
      [S(22, "ssh", "OpenSSH", "8.9p1"), S(80, "http", "Apache httpd", "2.4.52"), S(3306, "mysql", "MySQL", "8.0.30")]),
@@ -264,10 +299,10 @@ def main():
         res = {}
         for flag in (True, False):
             # "off" = the ranking as it stood before the measured rules
-            models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = flag
+            models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = models.PROMOTE_GO_FIRST = flag
             surf = attack_surface(services)
             res[flag] = (rank_of(surface=surf, all_findings=allf, cves=expect or []), surf[:3], len(surf))
-        models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = True
+        models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = models.PROMOTE_GO_FIRST = True
         (r_on, f), top, n = res[True]
         (r_off, _), top_off, _ = res[False]
         why = ""
@@ -285,11 +320,12 @@ def main():
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "H "))),
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "H ", "R "))),
                         ("batch 2 (added after)", lambda n: n.startswith("B2")),
                         ("batch 3 (added after)", lambda n: n.startswith("B3")),
                         ("batch 4 (added last)", lambda n: n.startswith("B4")),
-                        ("header boxes", lambda n: n.startswith("H "))):
+                        ("header boxes", lambda n: n.startswith("H ")),
+                        ("real scans", lambda n: n.startswith("R "))):
         scored = [r for r in rows if r[1] and pick(r[0])]
         if not scored:
             continue

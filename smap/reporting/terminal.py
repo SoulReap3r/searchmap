@@ -148,8 +148,8 @@ def _creds_lines(c: Console, svc: Service) -> None:
         lead = "also try" if svc.creds_tested else "try"
         where = {"curated": "known default", _creds.FEED_SOURCE: "DefaultCreds"}.get(
             src, "known default + DefaultCreds")
-        _field(c, "creds", f"[grey62]{lead}[/]  [red]{joined}[/]{extra}\n[dim]{where} · more: {escape(more)}[/]",
-               "bold red")
+        _field(c, "creds", f"[grey62]{lead}[/]  [bold bright_red]{joined}[/]{extra}\n[dim]{where} · more: {escape(more)}[/]",
+               "bold bright_red")
 
 
 def _conf_label(f) -> Text:
@@ -427,13 +427,17 @@ def _version_hint(c: Console, svc: Service) -> None:
 
 def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
                max_cves: int, verbose: bool) -> None:
-    n = lambda conf, w=None: sum(1 for f in applicable if f.confidence == conf and not f.is_dos
+    # count what the table shows (-v: everything), so "2 confirmed" never
+    # heads a table with no confirmed row in it
+    pool = applicable if verbose else shown
+    n = lambda conf, w=None: sum(1 for f in pool if f.confidence == conf and not f.is_dos
                                  and (w is None or bool(f.weak) == w))
-    dos = sum(1 for f in applicable if f.is_dos)
+    dos = sum(1 for f in pool if f.is_dos)
     hidden = len(applicable) - len(shown)
     parts = [f"[bold red]{n(Confidence.CONFIRMED)} confirmed[/]",
              f"[dark_orange3]{n(Confidence.PROBABLE)} likely[/]",
              f"[yellow]{n(Confidence.POSSIBLE, False) + n(Confidence.UNKNOWN)} unverified[/]"]
+    parts = [x for x in parts if not x.split("]", 1)[1].startswith("0 ")] or parts[:1]
     if n(Confidence.POSSIBLE, True):
         parts.append(f"[dim yellow]{n(Confidence.POSSIBLE, True)} weak[/]")
     if dos:
@@ -442,7 +446,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
         # nothing left after the default filter: one line, not a header and an apology
         _label(c, "CVES", f"[dim]none usable · {len(applicable)} hidden: medium/low, weak, DoS (-v)[/]")
         return
-    tail = f"  [dim]· {hidden} hidden: medium/low, weak, DoS (-v)[/]" if hidden and not verbose else ""
+    tail = f"  [dim]· {hidden} more hidden: medium/low, weak, DoS (-v)[/]" if hidden and not verbose else ""
     _label(c, "CVES", f"{' · '.join(parts)}{tail}")
 
     # if the version couldn't be matched (build number), say it ONCE, not per row
@@ -547,7 +551,7 @@ def _creds_block(c: Console, h, max_rows: int = 8) -> None:
                 src = "answered"
             else:
                 todo = s.default_creds
-                what = Text("  ·  ".join(_cred_label(s, x) for x in todo[:3]), style="red")
+                what = Text("  ·  ".join(_cred_label(s, x) for x in todo[:3]), style="bold bright_red")
                 if len(todo) > 3:
                     what.append(f"  +{len(todo) - 3}", style="dim")
                 src = {"curated": "known default", _creds.FEED_SOURCE: "DefaultCreds"}.get(

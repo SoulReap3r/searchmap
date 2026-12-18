@@ -73,3 +73,12 @@ def test_bindshell_is_access_with_no_login():
     trojan = Service(1243, "tcp", "backdoor", product="Subseven backdoor", extrainfo="**BACKDOOR**")
     engine.enrich_service(trojan, offline=True)
     assert trojan.access == ""                  # many ask for a password
+
+
+def test_auth_bypass_that_only_reads_is_a_file_read():
+    from smap.core.models import classify_impact
+    desc = ("file/edit_html.cgi in Webmin 1.590 and earlier does not perform an authorization check before "
+            "showing a file's unedited contents, which allows remote attackers to read arbitrary files")
+    assert classify_impact(["CWE-287"], "AV:N/AC:L/Au:N/C:P/I:N/A:N", desc) == "file read"
+    # a real bypass that lets you change things stays a bypass
+    assert classify_impact(["CWE-287"], "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "authentication bypass") == "auth bypass"
