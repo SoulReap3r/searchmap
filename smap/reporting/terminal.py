@@ -100,6 +100,44 @@ def _fmt_cred(c: str) -> str:
     return c
 
 
+_DOS_TITLE = re.compile(r"denial of service|\(dos\)|\bdos\b|crash", re.I)
+
+
+def _cred_label(svc: Service, c: str) -> str:
+    """'user:pass' as a person reads it; SNMP has community strings, not logins."""
+    if svc.name == "snmp" and c.startswith(":"):
+        return f"community '{c[1:]}'"
+    return _fmt_cred(c)
+
+
+def _creds_lines(c: Console, svc: Service) -> None:
+    """Per-port creds: the creds on one line, where they came from and the
+    lookup for more on the next. Generic vendor rows read as a long shot."""
+    from ..intelligence import creds as _creds
+    valid = {x.split("  ")[0] for x in svc.creds_tested}
+    todo = [x for x in svc.default_creds if x not in valid]
+    apps = tuple(a["product"] for a in svc.apps if not a.get("client"))
+    more = _creds.lookup_cmd(_creds.hint_subject(svc.product, svc.name, apps))
+    if not todo:
+        if not svc.creds_tested:
+            c.print(f"    [dim]creds     {_creds.no_creds_reason(svc.product or svc.name)}[/]")
+        return
+    src = svc.default_creds_source
+    generic = src == _creds.GENERIC_SOURCE
+    n = 3 if generic else 6
+    joined = "  ·  ".join(_cred_label(svc, x) for x in todo[:n])
+    extra = f"  [dim]+{len(todo) - n}[/]" if len(todo) > n else ""
+    if generic:
+        c.print(f"    [dim]creds     long shot  {joined}{extra}[/]")
+        where = "generic vendor/protocol list, not specific to this product"
+    else:
+        lead = "also try" if svc.creds_tested else "try"
+        c.print(f"    [bold red]creds[/]     [dim]{lead}[/]  [red]{joined}[/]{extra}")
+        where = {"curated": "known default", _creds.FEED_SOURCE: "DefaultCreds"}.get(
+            src, "known default + DefaultCreds")
+    c.print(f"              [dim]{where} · more: {more}[/]")
+
+
 def _conf_label(f) -> Text:
     """RANKING CHANGE 2026-11-29 (revertable): a POSSIBLE from a wildcard NVD
     range is labelled 'weak' so the reader can tell it from a real range that
@@ -248,7 +286,10 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
         head.append(f"   {svc.state} (unconfirmed)", style="yellow")
     if svc.creds_tested:
         head.append("   !! go here first: login works", style="bold magenta")
-    head.append(f"   ● {idc} id", style=_ID_STYLE.get(idc, "dim"))
+    if svc.creds_tested and idc in ("NONE", "LOW"):
+        head.append("   ● answered", style="magenta")
+    else:
+        head.append(f"   ● {idc} id", style=_ID_STYLE.get(idc, "dim"))
     c.print(head)
 
     # identity block — condensed, aligned labels
@@ -281,24 +322,11 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
         c.print(f"    [bold magenta]app[/]       {'  ·  '.join(bits)}")
     for n in svc.notes[:2]:
         c.print(f"    [dim]note      {n}[/]")
-    if svc.default_creds:
-        from ..intelligence import creds as _creds
-        extra = len(svc.default_creds) - 6
-        src = getattr(svc, "default_creds_source", "")
-        c.print(f"    [bold red]creds[/]     [red]try: {', '.join(_fmt_cred(x) for x in svc.default_creds[:6])}[/]"
-                + (f" [dim]+{extra} more[/]" if extra > 0 else "")
-                + (f"  [dim]· from {src} feed[/]" if src == _creds.FEED_SOURCE
-                   else f"  [dim]· curated + {_creds.FEED_SOURCE} feed[/]" if "+" in src
-                   else f"  [dim]· generic vendor/protocol defaults ({_creds.FEED_SOURCE})[/]"
-                   if src == _creds.GENERIC_SOURCE else "")
-                + f"  [dim]· more: {_creds.lookup_cmd(_creds.hint_subject(svc.product, svc.name, tuple(a["product"] for a in svc.apps if not a.get("client"))))}[/]")
-    else:
-        from ..intelligence import creds as _creds
-        c.print(f"    [dim]creds     {_creds.no_creds_reason(svc.product or svc.name)}[/]")
     if svc.creds_tested:
         shown = [_valid_label(svc, x) + ("  [dim]" + x.split("  ", 1)[1] + "[/]" if "  " in x else "")
                  for x in svc.creds_tested[:4]]
         c.print(f"    [bold magenta]VALID !![/]  [magenta]{' · '.join(shown)}[/]")
+    _creds_lines(c, svc)
 
     if svc.port_leads:
         _label(c, "PORT LEAD", f"[yellow]exploits that target port {svc.port} by default[/] "
@@ -308,7 +336,9 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
             c.print(f"      [dim]{m['name']} · {' '.join(m['cves'][:3])}[/]")
     applicable = [f for f in svc.findings if f.confidence != Confidence.NOT_APPLICABLE]
     # default view = high/critical only; -v reveals medium/low ("deep results")
-    shown = applicable if verbose else [f for f in applicable if _hi_sev(f)]
+    # weak (no affected versions in NVD) and DoS (no shell, off-limits on the
+    # exam) stay behind -v, as they already do in the attack surface
+    shown = applicable if verbose else [f for f in applicable if _hi_sev(f) and not f.weak and not f.is_dos]
     if applicable:
         _cve_table(c, svc, applicable, shown, max_cves, verbose)
         if svc.port_leads:
@@ -325,6 +355,8 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
 
     # one exploit list: the application's first, then the server product's
     exs = [e for a in svc.apps for e in a.get("exploits", [])] + list(svc.exploits)
+    if not verbose:
+        exs = [e for e in exs if not _DOS_TITLE.search(e.title or "")]
     if exs:
         _label(c, "EXPLOITS", "[dim]Exploit-DB, by product name · inspect with searchsploit -x <id>[/]")
         for e in exs[:6]:
@@ -386,12 +418,12 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
         parts.append(f"[dim yellow]{n(Confidence.POSSIBLE, True)} weak[/]")
     if dos:
         parts.append(f"[dim]{dos} DoS[/]")
-    tail = f"  [dim]· {hidden} medium/low hidden (-v)[/]" if hidden and not verbose else ""
-    _label(c, "CVES", f"{' · '.join(parts)}{tail}")
-
     if not shown:
-        c.print("    [dim]no high/critical-severity findings — use -v for medium/low[/]")
+        # nothing left after the default filter: one line, not a header and an apology
+        _label(c, "CVES", f"[dim]none usable · {len(applicable)} hidden: medium/low, weak, DoS (-v)[/]")
         return
+    tail = f"  [dim]· {hidden} hidden: medium/low, weak, DoS (-v)[/]" if hidden and not verbose else ""
+    _label(c, "CVES", f"{' · '.join(parts)}{tail}")
 
     # if the version couldn't be matched (build number), say it ONCE, not per row
     note = next((f.evidence[0] for f in shown if f.evidence and "not directly comparable" in f.evidence[0]), "")
@@ -460,30 +492,43 @@ def _creds_tier(svc: Service) -> int:
 def _creds_block(c: Console, h, max_rows: int = 8) -> None:
     """Per host: which ports have creds to try, strongest first, so the
     "work credentials next" advice has the list right under it."""
+    from ..intelligence import creds as _creds
     svcs = [s for s in h.services if s.default_creds or s.creds_tested]
     if not svcs:
         return
     svcs.sort(key=lambda s: (_creds_tier(s), s.port))
     specific = [s for s in svcs if _creds_tier(s) < 3]
     generic = [s for s in svcs if _creds_tier(s) == 3]
-    c.print("    [bold red]CREDS TO TRY[/]  [dim]known defaults first, broad vendor lists last · full list per port above[/]")
-    for s in specific[:max_rows]:
-        port = f"{s.port}{'/udp' if s.proto == 'udp' else ''}"
-        label = (f"{s.product} {s.version}".strip() or s.name)[:24]
-        if s.creds_tested:
-            what = "[bold magenta]VALID !! " + ", ".join(_valid_label(s, x) for x in s.creds_tested[:2]) + "[/]"
-        else:
-            shown = ", ".join(_fmt_cred(x) for x in s.default_creds[:3])
-            more = len(s.default_creds) - 3
-            what = f"[red]{shown}[/]" + (f" [dim]+{more}[/]" if more > 0 else "")
-        tail = " [yellow](unconfirmed)[/]" if s.state != "open" else ""
-        c.print(f"      [cyan]{port:<9}[/] {label:<24} {what}{tail}")
+    _label(c, "CREDS TO TRY", "[dim]working first, then known defaults · full list and lookup under each port[/]")
+    if specific:
+        t = Table(box=_DOT_HEAD, padding=(0, 1), expand=False, show_edge=False, pad_edge=False)
+        t.add_column("port", style="cyan", no_wrap=True)
+        t.add_column("service", no_wrap=True, max_width=26, overflow="ellipsis")
+        t.add_column("creds", no_wrap=True, overflow="ellipsis")
+        t.add_column("from", style="dim", no_wrap=True)
+        for s in specific[:max_rows]:
+            port = f"{s.port}/udp" if s.proto == "udp" else str(s.port)
+            label = f"{s.product} {s.version}".strip() or s.name
+            if s.state != "open":
+                label += " (unconfirmed)"
+            if s.creds_tested:
+                what = Text("VALID !!  " + "  ·  ".join(_valid_label(s, x) for x in s.creds_tested[:2]),
+                            style="bold magenta")
+                src = "answered"
+            else:
+                todo = s.default_creds
+                what = Text("  ·  ".join(_cred_label(s, x) for x in todo[:3]), style="red")
+                if len(todo) > 3:
+                    what.append(f"  +{len(todo) - 3}", style="dim")
+                src = {"curated": "known default", _creds.FEED_SOURCE: "DefaultCreds"}.get(
+                    s.default_creds_source, "known default + DefaultCreds")
+            t.add_row(port, label, what, src)
+        c.print(Padding(t, (0, 0, 0, 4)))
     if len(specific) > max_rows:
         c.print(f"      [dim]+{len(specific) - max_rows} more port(s) with creds above[/]")
     if generic:
         where = ", ".join(f"{s.port} {(s.product or s.name)[:18]}" for s in generic[:5])
-        c.print(f"      [dim]long shots (generic vendor lists): {where}"
-                f"{' …' if len(generic) > 5 else ''}[/]")
+        c.print(f"    [dim]long shots (generic vendor lists): {where}{' …' if len(generic) > 5 else ''}[/]")
 
 
 def _valid_label(s: Service, raw: str) -> str:
