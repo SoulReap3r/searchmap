@@ -361,3 +361,15 @@ def test_version_endpoints_need_the_apps_own_answer():
         else ({}, b"", 404)
     web.version_endpoints(s3, cons)
     assert ("Consul", "1.9.0") in {(a["product"], a["version"]) for a in s3.apps}
+
+
+def test_error_page_names_the_server_behind_a_proxy():
+    s = Service(80, "tcp", "http", product="nginx", version="1.18.0", host_ip="127.0.0.1")
+    tomcat404 = (b"<html><head><title>HTTP Status 404 \\xe2\\x80\\x93 Not Found</title></head><body>"
+                 b"<h3>Apache Tomcat/9.0.30</h3></body></html>")
+    got = web.error_page(s, lambda p: ({"Server": "nginx/1.18.0"}, tomcat404, 404))
+    assert got == ["Apache Tomcat 9.0.30"]
+    assert ("Apache Tomcat", "9.0.30") in {(a["product"], a["version"]) for a in s.apps}
+    # the front server's own signature adds nothing new
+    s2 = Service(80, "tcp", "http", product="nginx", version="1.18.0", host_ip="127.0.0.1")
+    assert web.error_page(s2, lambda p: ({}, b"<center>nginx/1.18.0</center>", 404)) == []

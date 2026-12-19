@@ -299,6 +299,51 @@ ENDPOINTS = [
 ]
 
 
+# What servers print on their own error pages ('Apache Tomcat/9.0.30', the
+# footer '<address>Apache/2.4.41 ...'): a backend behind a proxy, or a server
+# whose home page is an app, still signs its 404.
+_ERROR_SIGS = [
+    (r"Apache Tomcat/(\d+\.\d+\.\d+[\w.-]*)", "Apache Tomcat"),
+    (r"Powered by Jetty:// ?(\d+\.\d+\.\d+[\w.-]*)", "Jetty"),
+    (r"<address>\s*Apache/(\d+\.\d+\.\d+)", "Apache httpd"),
+    (r"<center>nginx/(\d+\.\d+\.\d+)</center>", "nginx"),
+    (r"lighttpd/(\d+\.\d+\.\d+)", "lighttpd"),
+    (r"WEBrick/(\d+\.\d+\.\d+)", "WEBrick"),
+    (r"Werkzeug/(\d+\.\d+\.\d+)", "Werkzeug"),
+    (r"GlassFish Server Open Source Edition\s+(\d+(?:\.\d+)+)", "GlassFish"),
+    (r"JBoss(?:Web)?/(\d+\.\d+\.\d+[\w.-]*)", "JBoss"),
+    (r"WildFly[ /](\d+(?:\.\d+)+)", "WildFly"),
+    (r"Microsoft-IIS/(\d+\.\d+)", "Microsoft IIS"),
+    (r"Whitelabel Error Page", "Spring Boot"),
+]
+
+
+def error_page(svc: Service, get) -> list[str]:
+    """Ask for a path that cannot exist and read what the server signs."""
+    import secrets
+    from . import apps
+    h, body, code = get(f"/smap-{secrets.token_hex(4)}-404")
+    if code == 0:
+        return []
+    text = " ".join([_hdr(h, "Server"), _hdr(h, "X-Powered-By"), (body or b"")[:20000].decode("latin-1", "replace")])
+    out = []
+    for rx, prod in _ERROR_SIGS:
+        m = re.search(rx, text, re.I)
+        if not m:
+            continue
+        ver = m.group(1) if m.groups() else ""
+        before = len(svc.apps)
+        if prod.lower().split()[-1] in (svc.product or "").lower():
+            if ver and not svc.version:
+                svc.version = ver
+                out.append(f"{prod} {ver}")
+            continue
+        apps.add_app(svc, prod, ver, "its own error page")
+        if len(svc.apps) > before or ver:
+            out.append(f"{prod} {ver}".strip())
+    return out
+
+
 def version_endpoints(svc: Service, get, landing: bytes = b"") -> list[str]:
     """Ask the fixed version URLs. Returns 'Product x.y (path)' lines."""
     from . import apps
@@ -500,6 +545,9 @@ def fingerprint(svc: Service) -> None:
             svc.fingerprints.append({k: v for k, v in {"source": "robots.txt dir", "url": base + p,
                                                         "title": t_}.items() if v})
     apps.from_whatweb(svc, f"{'https' if is_tls(svc) else 'http'}://{svc.host_ip}:{svc.port}/", host=vhost)
+    # a 404 the server writes itself names the server behind any proxy
+    for line in error_page(svc, get):
+        svc.fingerprints.append({"source": "error page", "line": line})
     # applications that state their version at a fixed URL (after whatweb, so
     # an app only whatweb named still gets its version URL asked)
     for line in version_endpoints(svc, get, body):

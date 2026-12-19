@@ -35,7 +35,18 @@ APPS = [
     ("jetty", "jetty:9.4.18-jre8", 8080, [], "jetty", "9.4.18"),
     ("httpd", "httpd:2.4.49-alpine", 80, [], "apache", "2.4.49"),
     ("memcached", "memcached:1.6.9-alpine", 11211, [], "memcached", "1.6.9"),
+    # Tomcat behind an nginx reverse proxy: the headers say nginx, the
+    # backend's own pages (its error page) say Tomcat
+    ("tomcat-proxied", "nginx:1.18-alpine", 80, ["--network", "smapbench",
+     "-v", "{proxy_conf}:/etc/nginx/conf.d/default.conf:ro"], "tomcat", "9.0.30"),
 ]
+PROXY_CONF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench_proxy.conf")
+# the backend serves its own app at '/' (a custom ROOT page), as a real
+# deployment does, so only its error pages show what it is
+BACKENDS = {"tomcat-proxied": ("smapbench-backend", "tomcat:9.0.30-jdk11-openjdk",
+                               ["sh", "-c", "mkdir -p webapps/ROOT && echo '<html><head><title>Acme Partner "
+                                "Portal</title></head><body>Welcome</body></html>' > webapps/ROOT/index.html "
+                                "&& catalina.sh run"])}
 BASE_PORT = 18000
 
 
@@ -69,6 +80,13 @@ def bench(app, keep=False):
     hport = BASE_PORT + APPS.index(app)
     cname = f"smapbench-{name}"
     docker("rm", "-f", cname)
+    extra = [x.replace("{proxy_conf}", PROXY_CONF) for x in extra]
+    backend = BACKENDS.get(name)
+    if backend:
+        docker("network", "create", "smapbench")
+        docker("rm", "-f", backend[0])
+        docker("run", "-d", "--name", backend[0], "--network", "smapbench", backend[1], *backend[2])
+        time.sleep(15)
     r = docker("run", "-d", "--name", cname, "-p", f"127.0.0.1:{hport}:{cport}", *extra, image)
     if r.returncode:
         return name, False, False, f"docker run failed: {r.stderr.strip()[:80]}"
@@ -95,6 +113,8 @@ def bench(app, keep=False):
     finally:
         if not keep:
             docker("rm", "-f", cname)
+            if backend:
+                docker("rm", "-f", backend[0])
 
 
 def main():
