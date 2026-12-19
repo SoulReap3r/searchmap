@@ -459,6 +459,7 @@ def _analyse_host(h, run: _Run) -> None:
     for s_ in services:
         _apps.from_nmap_scripts(s_)
         _apps.from_extrainfo(s_)
+        _apps.from_reply(s_)
     for ov in a.apps:
         port, _, what = ov.partition("=")
         toks = what.split()

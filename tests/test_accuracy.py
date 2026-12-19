@@ -177,3 +177,53 @@ def test_version_scripts_exist_and_ride_every_version_pass():
     ours = [n for n in names if n.endswith(".nse")]
     assert len(ours) == 3 and all(os.path.isfile(n) for n in ours)
     assert nmap.version_scripts(cve=True)[1].startswith("vuln,vulners,")
+
+
+# --- what an unidentified service said ----------------------------------------
+
+from smap.discovery import servicefp                                    # noqa: E402
+from smap.fingerprint import apps                                        # noqa: E402
+
+FP_CUSTOM = ('SF-Port9999-TCP:V=7.94SVN%I=7%D=12/19%Time=6765%P=x86_64-pc-linux-gnu%r(NULL,22,"220\\x20Corp'
+             'Backup\\x20Agent\\x20v2\\.1\\x20ready\\r\\n")%r(GenericLines,2,"\\r\\n");')
+FP_WS = ('SF-Port8081-TCP:V=7.94SVN%I=7%r(GetRequest,4E,"HTTP/1\\.1\\x20400\\x20Bad\\x20Request\\r\\nSec-WebSo'
+         'cket-Version:\\x2013\\r\\n\\r\\n");')
+
+
+def test_replies_are_decoded_from_nmaps_escapes():
+    (probe, data), _ = servicefp.replies(FP_CUSTOM)
+    assert probe == "NULL" and data == b"220 CorpBackup Agent v2.1 ready\r\n"
+    assert servicefp.best(FP_CUSTOM) == ("NULL", "220 CorpBackup Agent v2.1 ready")
+    assert servicefp.best('SF:r(NULL,4,"\\x01\\x02\\x03\\x04");') == ("", "")      # nothing readable
+
+
+def test_name_and_version_from_a_reply_but_not_a_protocol():
+    assert servicefp.name_version("220 CorpBackup Agent v2.1 ready") == ("CorpBackup Agent", "2.1")
+    assert servicefp.name_version("Welcome to nostromo 1.9.6") == ("nostromo", "1.9.6")
+    assert servicefp.name_version("HTTP/1.1 400 Bad Request ⏎ Sec-WebSocket-Version: 13") == ("", "")
+    assert servicefp.name_version("SSH-2.0-dropbear") == ("", "")
+    # the OSCP-lab case: nmap said "unknown" on 9099, the reply's Server header names it
+    assert servicefp.name_version("HTTP/1.0 200 OK ⏎ Server: Mobile Mouse Server ⏎ Content-Type: text/html") == \
+        ("Mobile Mouse Server", "")
+    assert servicefp.name_version("HTTP/1.1 200 OK ⏎ Server: Foo-Agent/3.4.1 ⏎ X: y") == ("Foo-Agent", "3.4.1")
+
+
+def test_ingest_keeps_the_reply_of_an_unnamed_service_only(tmp_path):
+    from html import escape
+    xml = tmp_path / "s.xml"
+    xml.write_text(
+        '<?xml version="1.0"?><nmaprun><host><status state="up"/><address addr="10.0.0.9" addrtype="ipv4"/>'
+        '<ports>'
+        f'<port protocol="tcp" portid="9999"><state state="open"/><service name="abyss" servicefp="{escape(FP_CUSTOM)}"/></port>'
+        f'<port protocol="tcp" portid="8081"><state state="open"/><service name="websocket" product="" servicefp="{escape(FP_WS)}"/></port>'
+        '<port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" version="8.2p1"/></port>'
+        '</ports></host></nmaprun>')
+    (h,) = nmap.ingest(str(xml))
+    by = {s.port: s for s in h.services}
+    assert by[9999].reply == "220 CorpBackup Agent v2.1 ready" and by[9999].reply_probe == "NULL"
+    assert by[8081].reply.startswith("HTTP/1.1 400 Bad Request")
+    assert by[22].reply == ""
+    apps.from_reply(by[9999])
+    apps.from_reply(by[8081])
+    assert [(a["product"], a["version"]) for a in by[9999].apps] == [("CorpBackup Agent", "2.1")]
+    assert by[8081].apps == []

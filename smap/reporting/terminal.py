@@ -312,12 +312,17 @@ def host_section(c: Console, host, policy: Policy, *, max_cves: int = 6, verbose
             guess = f" · nmap's '{s.name}' is only its port-table guess" if s.name else ""
             c.print(f"    [cyan]{s.port:<6}[/] {_NOISE_PORTS[s.port]}: background service, "
                     f"rarely a way in[dim]{guess}[/]")
-        odd = [s for s in unnamed if s.port < 49152 and s.port not in _NOISE_PORTS]
+        odd = [s for s in unnamed if (s.port < 49152 or s.reply) and s.port not in _NOISE_PORTS]
         if odd:
-            c.print("    [bold]unidentified[/] [dim]· banner-grab each, then searchsploit the product[/]")
-            for s in odd[:6]:
-                c.print(f"    [cyan]{s.port:<6}[/] echo '' | nc -nvC {host.ip} {s.port}   ·   "
-                        f"curl -skL -m 5 http://{host.ip}:{s.port}/ | head -20")
+            c.print("    [bold]unidentified[/] [dim]· what nmap got back, else banner-grab it; "
+                    "then searchsploit the product[/]")
+            for s in odd[:8]:
+                if s.reply:
+                    c.print(f"    [cyan]{s.port:<6}[/] said [bright_white]{escape(s.reply)}[/] "
+                            f"[dim](to nmap's {escape(s.reply_probe)} probe)[/]")
+                else:
+                    c.print(f"    [cyan]{s.port:<6}[/] echo '' | nc -nvC {host.ip} {s.port}   ·   "
+                            f"curl -skL -m 5 http://{host.ip}:{s.port}/ | head -20")
 
 
 def summary(c: Console, result: ScanResult, verbose: bool = False) -> None:
@@ -387,6 +392,8 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
             tail = a["source"] + ("" if a.get("known", True) else ", no CVE data by that name")
             bits.append(f"[bold bright_white]{lab}[/] [dim]({tail})[/]")
         _field(c, "app", '  ·  '.join(bits), "bold magenta")
+    if svc.reply and not svc.product:
+        _field(c, "said", f"[bright_white]{escape(svc.reply)}[/] [dim](to nmap's {escape(svc.reply_probe)} probe)[/]")
     for n in svc.notes[:2]:
         _field(c, "note", f"[grey70]{escape(n)}[/]")
     if svc.creds_tested:

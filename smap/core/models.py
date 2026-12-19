@@ -422,6 +422,9 @@ class Service:
     # only promotes the CVEs and exploits it fits, it never rules one out.
     guess_version: str = ""
     guess_basis: str = ""                                     # why: 'Ubuntu 18.04 stock package (...)'
+    # what an unidentified service answered (nmap's servicefp), readable, and the probe that got it
+    reply: str = ""
+    reply_probe: str = ""
     notes: list[str] = field(default_factory=list)
     # nmap NSE script output for this port, {script id: output}
     scripts: dict = field(default_factory=dict)

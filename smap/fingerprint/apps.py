@@ -129,6 +129,20 @@ def from_nmap_scripts(svc: Service) -> None:
             add_app(svc, name, ver, "nmap http-title")
 
 
+def from_reply(svc: Service) -> None:
+    """An unidentified service that names itself in its reply ('220 CorpBackup
+    Agent v2.1 ready'): that name gets the CVE and exploit lookup an app gets."""
+    if svc.product or not svc.reply:
+        return
+    from ..discovery import servicefp
+    name, ver = servicefp.name_version(svc.reply)
+    # 'Mobile Mouse Server' -> 'Mobile Mouse': exploit titles and NVD name the
+    # product, not the word 'Server' after it
+    name = re.sub(r"(?i)(?<=\w)\s+(?:server|daemon|service|httpd|web server)$", "", name)
+    if name:
+        add_app(svc, name, ver, "the service's own reply")
+
+
 _EXTRA_NOISE = re.compile(
     r"^(protocol|ubuntu|debian|centos|red hat|fedora|freebsd|win(32|64)|unix|workgroup|\(|access denied|"
     r"unauthorized|ssl|tls|rpc #|status \d|allowed|open|closed)|^[\d. ;:()-]*$", re.I)

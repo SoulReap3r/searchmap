@@ -130,6 +130,13 @@ about 12,000 version signatures). searchmap adds to it where it falls short:
   8.04 whose package is 3.0.28a). The table is `smap/data/distro_versions.json`,
   built from Launchpad and the Debian archives by `tools/build_distro_table.py`.
 
+- **Services nmap cannot name.** nmap still keeps what they answered (the
+  `servicefp` block it asks you to submit). searchmap shows it under the port
+  as `said …`, decoded, and a product name in it (`220 CorpBackup Agent v2.1`,
+  or an HTTP `Server:` header) gets the CVE and Exploit-DB lookup an app gets.
+  On the OSCP lab's .155, nmap's "unknown" 9099 said `Server: Mobile Mouse
+  Server`, which now leads straight to EDB-51010.
+
 What stays unknown: services that give no version before a login (MySQL that
 refuses your address, PostgreSQL's exact minor, Java RMI, custom apps). They
 are left unversioned rather than guessed.

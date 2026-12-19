@@ -14,6 +14,7 @@ from typing import Iterable
 from defusedxml import ElementTree as ET
 
 from ..core.models import Host, Service
+from . import servicefp
 
 TOP_PORTS = 4000
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}")
@@ -434,6 +435,9 @@ def ingest(path: str) -> list[Host]:
                 for c in s.findall("cpe"):
                     if c.text:
                         svc.nmap_cpes.append(c.text)
+                if s.get("servicefp") and not svc.product:
+                    # nmap could not name it but kept what it said: often the name itself
+                    svc.reply_probe, svc.reply = servicefp.best(s.get("servicefp"))
             cves: set[str] = set()
             for scr in p.findall("script"):
                 cves.update(CVE_RE.findall(scr.get("output", "") or ""))
