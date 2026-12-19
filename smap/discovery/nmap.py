@@ -77,6 +77,34 @@ def _progress_text(st: dict) -> str:
     return " · ".join(bits)
 
 
+NSE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nse")
+
+# Scripts that run alongside -sV, each only on the ports it is for, none with
+# a login. They fill in what -sV leaves out:
+#   rpcinfo           names the RPC programs behind 111's high ports
+#   *-ntlm-info       the Windows build and names, from the NTLM challenge
+#                     (RDP, IIS sites with Windows auth, MSSQL, SMTP, IMAP,
+#                     POP3, telnet)
+#   smap-smb-ntlm-info  the same over SMB2/3 (smb-os-discovery needs SMB1,
+#                     which current Windows has turned off)
+#   smap-winrm-ntlm-info  the same from WinRM (5985/5986), which only answers
+#                     a POST in the Negotiate scheme, so http-ntlm-info gets nothing
+#   smap-irc-version  signs on as an IRC client and reads the server version
+#                     (-sV names UnrealIRCd but not 3.2.8.1, the backdoored one)
+VERSION_SCRIPTS = ["rpcinfo", "rdp-ntlm-info", "http-ntlm-info", "ms-sql-ntlm-info", "smtp-ntlm-info",
+                   "imap-ntlm-info", "pop3-ntlm-info", "telnet-ntlm-info",
+                   os.path.join(NSE_DIR, "smap-smb-ntlm-info.nse"),
+                   os.path.join(NSE_DIR, "smap-winrm-ntlm-info.nse"),
+                   os.path.join(NSE_DIR, "smap-irc-version.nse")]
+
+
+def version_scripts(cve: bool = False) -> list[str]:
+    """The --script arguments for a version pass (plus nmap's vuln and
+    vulners scripts with --cve)."""
+    names = (["vuln", "vulners"] if cve else []) + VERSION_SCRIPTS
+    return ["--script", ",".join(names)]
+
+
 def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
         cve: bool = False, timeout: int = 1800, extra: list[str] | None = None,
         ports: str | None = None, quiet: bool = False,
@@ -90,9 +118,7 @@ def run(targets: Iterable[str], xml_out: str, *, full: bool = False,
         # Default is every port. Top 1000 and then top 4000 both missed
         # 4505/4506 on a real box; a missed port is a missed finding.
         cmd += ["-p-"]
-    if cve:
-        scripts = "vuln,vulners"
-        cmd += ["--script", scripts]
+    cmd += version_scripts(cve)
     cmd += (extra or [])
     cmd += list(targets)
     # quiet: suppress nmap's own stdout/stderr (incl. the SF-Port fingerprint
@@ -198,7 +224,7 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
         c = ["nmap", "-sV", "-T4", "-n", "-Pn", "-p", ",".join(map(str, found[ip])), "-oX", out]
         if quick:
             c[2:2] = ["--version-intensity", "5"]
-        c += ["--script", "vuln,vulners,rpcinfo" if cve else "rpcinfo"]
+        c += version_scripts(cve)
         t0 = time.time()
         running[ip] = t0
         try:

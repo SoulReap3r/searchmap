@@ -403,9 +403,9 @@ class _Run:
 
 def _analyse_host(h, run: _Run) -> None:
     """Stages 1c-3 for one host, in the order the whole-scan pipeline ran them."""
-    from .discovery import nmap
+    from .discovery import nmap, ntlm
     from .fingerprint import apps as _apps, web
-    from .intelligence import engine
+    from .intelligence import distro, engine
     from .protocols import registry
     from .recommendations import recommend
     a, policy = run.a, run.policy
@@ -443,6 +443,11 @@ def _analyse_host(h, run: _Run) -> None:
                 s.notes.append(f"version {ver} from nmap smb-os-discovery; -sV only gave '{s.version}'")
                 s.version = ver
     lap("samba")
+    # stage 1e — the Windows build and names from any NTLM answer the version
+    # pass collected (SMB2, RDP, WinRM, MSSQL, mail): -sV alone never names it
+    line = ntlm.apply(h)
+    if line:
+        run.say(f"[i] {h.ip} {line}")
     if run.nxc_text:
         from .discovery import nxc as nxc_out
         got = nxc_out.apply([h], run.nxc_text)
@@ -479,6 +484,10 @@ def _analyse_host(h, run: _Run) -> None:
     # side. NVD stays inside its rate limit (core/http throttles per host
     # under a lock); searchsploit and cache reads are what this saves time on.
     engine.share_versions(services)
+    # a version the banner hides (Dovecot, Postfix, Samba over SMB2), guessed
+    # from the distro release the host's other banners name; marked as a guess
+    for line in distro.infer(services):
+        run.say(f"[i] {h.ip} {line}")
     n = [0]
 
     def one(svc):

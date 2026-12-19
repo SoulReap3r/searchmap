@@ -607,7 +607,10 @@ def windows_smb_banner(svc: Service) -> bool:
 
 
 def _smb_os_leads(svc: Service, *, offline: bool) -> None:
-    builds = [int(b) for b in re.findall(r"\b(\d{4,5})\b", svc.product)]
+    # the build is in nmap's product ("Windows Server 2016 Standard 14393") or,
+    # read from an NTLM answer, in the version ("10.0.18362", ntlm.py)
+    builds = [int(b) for b in re.findall(r"(?<![\d.])(\d{4,5})\b", svc.product)] + \
+             [int(b) for b in re.findall(r"^\d+\.\d+\.(\d{4,5})$", svc.version or "")]
     build = next((b for b in builds if any(b in bs for bs, _, _ in _SMB_BUILDS)), None)
     if build is None:
         build = next((b for rx, b in _SMB_NAMES if rx.search(svc.product)), None)
@@ -635,7 +638,7 @@ _DISTRO = [(re.compile(p, re.I), name) for p, name in (
 def distro_of(svc: Service) -> str:
     """The distro whose package this is, from nmap's version/extrainfo
     ('8.2p1 Ubuntu 4ubuntu0.13', '(Ubuntu)', '3.0.20-Debian'), else ''."""
-    text = f"{svc.version} {svc.extrainfo}"
+    text = f"{svc.version} {svc.extrainfo} {svc.guess_basis}"
     return next((name for rx, name in _DISTRO if rx.search(text)), "")
 
 
@@ -747,6 +750,27 @@ def _mark_backports(svc: Service) -> None:
         f.backport = distro
 
 
+def _promote_by_guess(svc: Service, *, offline: bool, resolved) -> None:
+    """The service's version is only a guess (distro.py): the findings stay
+    the ones a versionless banner gets, and each CVE whose range takes the
+    guessed version rises to "likely" and says so. A guess never rules a CVE
+    out: a box built from source makes it wrong (Metasploitable 2's Samba is
+    3.0.20, its distro's package 3.0.28a)."""
+    guessed, _ = discover_cves(svc.product, svc.guess_version, offline=offline,
+                               include_not_applicable=True, resolved=resolved)
+    fits = {g.cve_id: g for g in guessed if g.confidence in (Confidence.CONFIRMED, Confidence.PROBABLE)}
+    for f in svc.findings:
+        g = fits.get(f.cve_id)
+        if g and f.confidence.rank > Confidence.PROBABLE.rank:
+            f.confidence = Confidence.PROBABLE
+            f.weak = ""
+            f.evidence = [f"guessed version {svc.guess_version} ({svc.guess_basis}): "
+                          + (g.evidence[0] if g.evidence else "in the affected range")] + f.evidence
+            f.missing_evidence = ["the real version (the guess assumes the distro's own package)"] + \
+                [m for m in f.missing_evidence if not m.startswith("exact service version")]
+    svc.findings.sort(key=lambda f: f.priority)
+
+
 def enrich_service(svc: Service, *, offline: bool = False,
                    include_not_applicable: bool = False) -> None:
     """Populate svc.findings (CVEs, ranked) and svc.exploits (product-level
@@ -790,6 +814,8 @@ def enrich_service(svc: Service, *, offline: bool = False,
                                   include_not_applicable=include_not_applicable,
                                   resolved=resolved)
     svc.findings = findings
+    if svc.guess_version:
+        _promote_by_guess(svc, offline=offline, resolved=cpe or resolved)
     if cpe:
         svc.resolved_cpe = cpe.to_string()
         svc.cpe_source = svc.cpe_source if svc.cpe_source in ("operator --set", "port/banner pairing") else "alias/NVD"
@@ -824,7 +850,9 @@ def enrich_service(svc: Service, *, offline: bool = False,
                     break
         exs = [e for e in exs if names_product(e.title, svc.product) and not other_product(e.title, svc.product)
                and (not (cv and looks_like_version(cv)) or title_fits(e.title, cv))]
-        exs.sort(key=lambda e: (0 if hot.search(e.title) else 1, 0 if e.is_metasploit else 1))
+        gv = svc.guess_version
+        exs.sort(key=lambda e: (0 if (gv and title_fits(e.title, gv)) else 1,
+                                0 if hot.search(e.title) else 1, 0 if e.is_metasploit else 1))
         svc.exploits = exs[:10]
     _exploit_title_leads(svc, offline=offline)
     _script_findings(svc, offline=offline)

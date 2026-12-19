@@ -32,4 +32,6 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
+"smap" = ["data/*.json"]
 "smap.policies" = ["policy.yaml"]
+"smap.discovery" = ["nse/*.nse"]

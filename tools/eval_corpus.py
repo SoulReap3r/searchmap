@@ -22,7 +22,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from smap.core import models                                     # noqa: E402
 from smap.core.models import Confidence, Service                 # noqa: E402
-from smap.intelligence import engine                             # noqa: E402
+from smap.intelligence import distro, engine                     # noqa: E402
 
 S = lambda port, name, product="", version="", **kw: dict(port=port, name=name, product=product, version=version, **kw)
 
@@ -342,6 +342,7 @@ def main():
             apps.from_extrainfo(s)
             services.append(s)
         engine.share_versions(services)
+        distro.infer(services)
         for s in services:
             engine.enrich_service(s)
         allf = [f for s in services for f in s.findings]

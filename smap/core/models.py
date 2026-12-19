@@ -417,6 +417,11 @@ class Service:
     creds_tested: list[str] = field(default_factory=list)     # lab-only --creds-test hits
     access: str = ""                                          # access with no login at all (nmap 'bindshell')
     os_family: str = ""                                       # 'windows' / 'linux' from the host's other banners
+    # a version inferred from the distro release, never read off the service
+    # (smap/intelligence/distro.py). Kept apart from `version` on purpose: it
+    # only promotes the CVEs and exploits it fits, it never rules one out.
+    guess_version: str = ""
+    guess_basis: str = ""                                     # why: 'Ubuntu 18.04 stock package (...)'
     notes: list[str] = field(default_factory=list)
     # nmap NSE script output for this port, {script id: output}
     scripts: dict = field(default_factory=dict)
@@ -434,9 +439,12 @@ class Service:
     @property
     def confidence(self) -> str:
         """Confidence in the product+version identification itself.
-        HIGH = we have product AND a version (from nmap or fingerprint)."""
+        HIGH = we have product AND a version (from nmap or fingerprint);
+        GUESS = the version is inferred (smap/intelligence/distro.py)."""
         if not self.product:
             return "NONE"
+        if self.guess_version and (not self.version or not re.match(r"^\d+(?:\.\d+)+[a-z]?$", self.version)):
+            return "GUESS"          # inferred from the distro release, not read off the service
         if self.version:
             return "HIGH"
         if self.fingerprints:

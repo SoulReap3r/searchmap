@@ -31,6 +31,8 @@ searchmap doctor                         # dependencies / connectivity / policy
 ## How it works (4 stages)
 
 1. **DISCOVER** — `nmap -sV` (or ingest `--xml`). NSE CVE strings are harvested.
+   The version pass also runs a few login-free nmap scripts, each only on its
+   own ports, for what `-sV` leaves out (see *Version accuracy* below).
 2. **FINGERPRINT** — actively probes web services (HTTP headers, title, body
    signatures, TLS cert CN) to recover the product+version nmap misses, e.g.
    *Apache Tomcat 9.0.16* behind a *ManageEngine* console. Conflicting signals
@@ -99,14 +101,48 @@ Requires Python ≥3.10 and `nmap` + `searchsploit`. Optional tools (nxc, whatwe
 nuclei, …) are used when present and never fatal if missing — run
 `searchmap doctor` to see what's available.
 
+## Version accuracy
+
+`nmap -sV` is the engine: nothing else comes close on old software (it has
+about 12,000 version signatures). searchmap adds to it where it falls short:
+
+- **IRC server version.** `-sV` names UnrealIRCd but not *3.2.8.1* (the
+  backdoored release). `smap-irc-version.nse` signs on as an ordinary client
+  and reads the version from the welcome lines, waiting up to 30 s for servers
+  that first try a reverse-DNS lookup (nmap's `irc-info` gives up at 6 s). It
+  signs on once per host and waits out a reconnect throttle once.
+- **Windows build.** `-sV` never names it on current Windows (SMB1 is off, so
+  `smb-os-discovery` has nothing to read). The build comes from the NTLM
+  challenge, which needs no login: `smap-smb-ntlm-info.nse` (SMB2/3),
+  `smap-winrm-ntlm-info.nse` (WinRM answers only a POST in the Negotiate
+  scheme, so nmap's `http-ntlm-info` gets nothing) and nmap's own
+  `rdp-ntlm-info`, `ms-sql-ntlm-info`, `smtp-/imap-/pop3-/telnet-ntlm-info`.
+  It names the host's OS line and hostname, and the SMB service's build drives
+  the OS-build leads (EternalBlue on 7601, SMBGhost on 18362/18363).
+- **Versions a stock config hides** (Dovecot, Postfix): guessed from the
+  distro release the host's other banners name (OpenSSH *7.6p1 Ubuntu
+  4ubuntu0.7* + Apache *2.4.29 (Ubuntu)* = Ubuntu 18.04, whose Dovecot is
+  2.2.33.2). A guess is marked `(version guessed)` / `GUESS id`, kept apart
+  from the real version, and only **promotes** the CVEs it fits to "likely":
+  it never rules one out. It is not made when the release's updates moved the
+  package (MySQL, PostgreSQL), and Samba and nginx are only noted (vulnerable
+  Samba is often built from source: Metasploitable 2 runs 3.0.20 on an Ubuntu
+  8.04 whose package is 3.0.28a). The table is `smap/data/distro_versions.json`,
+  built from Launchpad and the Debian archives by `tools/build_distro_table.py`.
+
+What stays unknown: services that give no version before a login (MySQL that
+refuses your address, PostgreSQL's exact minor, Java RMI, custom apps). They
+are left unversioned rather than guessed.
+
 ## Architecture
 
 ```
 smap/
   core/          versioning, cpe, models, cache, http
-  discovery/     nmap run + XML ingest
+  discovery/     nmap run + XML ingest, NTLM build reader, nse/ (our nmap scripts)
+  data/          distro_versions.json (stock package versions per Ubuntu/Debian release)
   fingerprint/   active HTTP/TLS probing + product signatures
-  intelligence/  nvd, epss, cisa, exploitdb, engine
+  intelligence/  nvd, epss, cisa, exploitdb, engine, distro (guessed versions)
   correlation/   applicability (the confidence engine)
   recommendations/
   protocols/     per-service enumeration knowledge (nxc-pointed)

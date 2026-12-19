@@ -20,7 +20,7 @@ _DOT_HEAD = box.Box("    \n    \n ·· \n    \n    \n ·· \n    \n    \n")
 _CONF_STYLE = {"CONFIRMED": "bold red", "PROBABLE": "dark_orange3", "POSSIBLE": "yellow",
                "UNKNOWN": "dim", "NOT_APPLICABLE": "dim"}
 _SEV_STYLE = {"CRITICAL": "bold red", "HIGH": "red", "MEDIUM": "yellow", "LOW": "green"}
-_ID_STYLE = {"HIGH": "bold green", "MEDIUM": "green", "LOW": "yellow", "NONE": "dim"}
+_ID_STYLE = {"HIGH": "bold green", "MEDIUM": "green", "GUESS": "yellow", "LOW": "yellow", "NONE": "dim"}
 
 
 def _svc_rank(svc: Service) -> float:
@@ -343,7 +343,10 @@ def _render_service(c: Console, svc: Service, policy: Policy, max_cves: int,
     head = Text("▶ ", style="bold blue")
     head.append(f"{svc.port}/{svc.proto}", style="bold cyan")
     head.append("   ")
-    head.append(f"{svc.product or svc.name} {svc.version}".strip(), style="bold bright_white")
+    shown_ver = svc.guess_version if (svc.guess_version and idc == "GUESS") else svc.version
+    head.append(f"{svc.product or svc.name} {shown_ver}".strip(), style="bold bright_white")
+    if svc.guess_version and idc == "GUESS":
+        head.append(" (version guessed)", style="yellow")
     if svc.state != "open":
         head.append(f"   {svc.state} (unconfirmed)", style="yellow")
     if svc.access:
