@@ -141,12 +141,42 @@ def title_candidates(title: str) -> list[tuple[str, str]]:
     return out[:4]
 
 
+def generator_candidate(content: str) -> tuple[str, str]:
+    """'CMS Made Simple - Copyright (C) 2004-2019. All rights reserved.' ->
+    ('CMS Made Simple', ''); 'Joomla! - Open Source Content Management' ->
+    ('Joomla', ''); 'Drupal 7 (http://drupal.org)' -> ('Drupal', '7')."""
+    head = re.split(r"\s+-\s+|,|;|\s+copyright\b|\s*\(c\)|\s+\(|\s+https?://", content.strip(), maxsplit=1,
+                    flags=re.I)[0]
+    return _split_name_version(head.strip().rstrip("!"))
+
+
+_REALM_STOP = {"restricted", "restricted area", "restricted access", "authorization required", "authentication required",
+               "protected", "protected area", "private", "secure area", "members only", "login", "log in", "realm",
+               "enter password", "password required", "admin", "administrator", "default", "basic", "digest",
+               "please login", "access denied", "users", "user", "web", "server", "site"}
+
+
+def realm_candidates(text: str) -> list[tuple[str, str]]:
+    """A login realm that names the product ('Basic realm=RaspAP',
+    'realm="MFP Firmware Update Center. Please enter password for admin"')."""
+    m = re.search(r'realm\s*=\s*"?([^"\r\n]{2,120})', text or "", re.I)
+    if not m:
+        return []
+    realm = re.split(r"\.\s|\s*\bplease\b", m.group(1).strip(), maxsplit=1, flags=re.I)[0].strip(" .")
+    if realm.lower() in _REALM_STOP:
+        return []
+    return title_candidates(realm)
+
+
 def from_nmap_scripts(svc: Service) -> None:
-    """Free evidence already in the XML: http-title and http-generator."""
+    """Free evidence already in the XML: http-title, http-generator and the
+    login realm http-auth reports."""
     gen = svc.scripts.get("http-generator", "")
     if gen:
-        name, ver = _split_name_version(gen.splitlines()[0])
+        name, ver = generator_candidate(gen.splitlines()[0])
         add_app(svc, name, ver, "nmap http-generator")
+    for name, ver in realm_candidates(svc.scripts.get("http-auth", "")):
+        add_app(svc, name, ver, "nmap http-auth realm")
     title = svc.scripts.get("http-title", "")
     if title:
         first = title.splitlines()[0].strip()
@@ -248,15 +278,17 @@ def parse_whatweb(svc: Service, records: list[dict]) -> None:
             add_app(svc, name.replace("-", " "), ver, "whatweb")
 
 
-def from_whatweb(svc: Service, url: str) -> None:
-    """One whatweb pass at aggression 1 (a single GET plus redirects)."""
+def from_whatweb(svc: Service, url: str, host: str = "") -> None:
+    """One whatweb pass at aggression 1 (a single GET plus redirects); with
+    host, the request carries that Host header (the site the IP redirects to)."""
     if not available():
         return
     fd, path = tempfile.mkstemp(prefix="smap_ww_", suffix=".json")
     os.close(fd)
     try:
+        extra = ["--header", f"Host:{host}"] if host else []
         subprocess.run(["whatweb", "-a1", "--color=never", "-q", f"--log-json={path}",
-                        "--open-timeout", "8", "--read-timeout", "12", url],
+                        "--open-timeout", "8", "--read-timeout", "12"] + extra + [url],
                        timeout=WHATWEB_TIMEOUT, check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         raw = open(path, encoding="utf-8", errors="replace").read().strip()

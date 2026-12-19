@@ -158,3 +158,100 @@ def test_changelog_named_in_robots_gives_the_version(site):
     apps.add_app(s, "Drupal", "7", "nmap http-generator")
     web.fingerprint(s)
     assert ("Drupal", "7.54") in {(a["product"], a["version"]) for a in s.apps}
+
+
+# --- web discovery: the site behind a name, robots.txt directories ---------
+
+class _VhostHandler(http.server.BaseHTTPRequestHandler):
+    """'/' by IP redirects to http://box.test/; with Host: box.test it is the
+    real site; with Host: dev.box.test another app; /robots.txt lists /app/."""
+
+    def do_GET(self):
+        host = (self.headers.get("Host") or "").split(":")[0]
+        if host == "box.test" and self.path == "/":
+            code, hdrs, body = 200, {}, b"<html><title>Box Corp</title><meta name='generator' " \
+                                        b"content='Subrion CMS - Open Source Content Management'></html>"
+        elif host == "dev.box.test" and self.path == "/":
+            code, hdrs, body = 200, {}, b"<html><title>Home</title><meta name=\"generator\" content=\"Joomla! - Open " \
+                                        b"Source Content Management\"></html>"
+        elif host == "box.test" and self.path == "/robots.txt":
+            code, hdrs, body = 200, {}, b"User-agent: *\nDisallow: /app/\nDisallow: /themes/\n"
+        elif host == "box.test" and self.path == "/app/":
+            code, hdrs, body = 200, {}, b"<title>Login to Gerapy</title><p>Gerapy v0.9.6</p>"
+        elif host == "box.test" and self.path == "/secret/":
+            code, hdrs, body = 401, {"WWW-Authenticate": 'Basic realm="RaspAP"'}, b"no"
+        elif not host.endswith("box.test"):
+            code, hdrs, body = 302, {"Location": "http://box.test/"}, b""
+        else:
+            code, hdrs, body = 404, {}, b"no"
+        self.send_response(code)
+        for k, v in hdrs.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def vhost_site(monkeypatch):
+    monkeypatch.setattr(apps, "available", lambda: False)
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _VhostHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+
+
+def test_redirect_to_a_name_is_read_with_that_host_header(vhost_site):
+    s = Service(vhost_site, "tcp", "http", product="nginx", version="1.18.0", host_ip="127.0.0.1")
+    web.fingerprint(s)
+    got = {a["product"] for a in s.apps}
+    assert "Subrion CMS" in got                       # the generator on the named site
+    assert "Gerapy" in got                            # /app/ from that site's robots.txt
+    assert ("Gerapy", "0.9.6") in {(a["product"], a["version"]) for a in s.apps}
+    assert any(fp.get("source") == "vhost" and fp.get("host") == "box.test" for fp in s.fingerprints)
+    assert any("/etc/hosts" in n for n in s.notes)
+
+
+def test_generator_and_realm_name_products():
+    assert apps.generator_candidate("CMS Made Simple - Copyright (C) 2004-2019. All rights reserved.") == \
+        ("CMS Made Simple", "")
+    assert apps.generator_candidate("Joomla! - Open Source Content Management") == ("Joomla", "")
+    assert apps.generator_candidate("Drupal 7 (http://drupal.org)") == ("Drupal", "7")
+    assert apps.realm_candidates("HTTP/1.1 401 Unauthorized\r\n  Basic realm=RaspAP") == [("RaspAP", "")]
+    assert apps.realm_candidates('Basic realm="Restricted"') == []
+    assert web.robots_dirs("1 disallowed entry \n/writeup/") == ["/writeup/"]
+    assert web.robots_dirs("/includes/ /misc/ /CHANGELOG.txt /cron.php") == []
+
+
+def test_web_enum_reads_fuzzed_vhosts_and_brute_forced_paths(vhost_site, monkeypatch):
+    from smap.discovery import webenum
+    s = Service(vhost_site, "tcp", "http", product="nginx", version="1.18.0", host_ip="127.0.0.1")
+    web.fingerprint(s)
+    assert webenum.vhost_names(s) == ["box.test"]
+    monkeypatch.setattr(webenum, "fuzz_vhosts", lambda svc, domain: [f"dev.{domain}"])
+    monkeypatch.setattr(webenum, "brute_dirs", lambda svc, host="": ["/secret/"])
+    log = webenum.enumerate_port(s)
+    assert "Joomla" in {a["product"] for a in s.apps}
+    assert any("dev.box.test" in ln for ln in log)
+
+
+def test_web_enum_parses_tool_output(monkeypatch, tmp_path):
+    from smap.discovery import webenum
+    s = Service(80, "tcp", "http", host_ip="10.0.0.9")
+    monkeypatch.setattr(webenum, "available", lambda: {"ffuf": True, "feroxbuster": True})
+
+    def fake_run(cmd, timeout):
+        out = cmd[cmd.index("-o") + 1]
+        if cmd[0] == "ffuf":
+            json_ = '{"results": [{"input": {"FUZZ": "dev"}, "status": 200}, {"input": {"FUZZ": "x"}, "status": 400}]}'
+            open(out, "w").write(json_)
+        else:
+            open(out, "w").write('{"type":"response","url":"http://10.0.0.9:80/ona","status":301}\n'
+                                 '{"type":"response","url":"http://10.0.0.9:80/favicon.ico","status":200}\n'
+                                 '{"type":"statistics"}\n')
+    monkeypatch.setattr(webenum, "_run", fake_run)
+    assert webenum.fuzz_vhosts(s, "box.htb") == ["dev.box.htb"]
+    assert webenum.brute_dirs(s) == ["/ona"]

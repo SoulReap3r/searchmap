@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import socket
 import ssl
+import urllib.parse
 import urllib.request
 
 from ..core.models import Service
@@ -37,13 +38,23 @@ def _url(svc: Service) -> str:
     return f"{scheme}://{svc.host_ip}:{svc.port}"
 
 
-def _http_get(url: str):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirects are followed by fetch(), which keeps every hop on this box."""
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def _http_get(url: str, host: str = ""):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    req = urllib.request.Request(url, headers={"User-Agent": "searchmap"})
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect)
+    headers = {"User-Agent": "searchmap"}
+    if host:
+        headers["Host"] = host
+    req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as r:
+        with opener.open(req, timeout=TIMEOUT) as r:
             return dict(r.headers), r.read(65536), r.status
     except urllib.error.HTTPError as e:
         try:
@@ -52,6 +63,52 @@ def _http_get(url: str):
             return {}, b"", getattr(e, "code", 0)
     except Exception:
         return {}, b"", 0
+
+
+def _hdr(headers: dict, name: str) -> str:
+    low = name.lower()
+    return next((str(v) for k, v in (headers or {}).items() if str(k).lower() == low), "")
+
+
+_IP = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$|^[0-9a-f:]*:[0-9a-f:]*$", re.I)
+
+
+def fetch(svc: Service, path: str = "/", host: str = ""):
+    """GET a path on this service and follow redirects by hand, staying on
+    this box: a redirect to a NAME ('http://bizness.htb/') is followed with
+    that name in the Host header against the same IP, so the real site is
+    read without an /etc/hosts entry. A redirect to another IP stops.
+    Returns (headers, body, status, url, host) - host is the name the site
+    answered as, or ''."""
+    scheme = "https" if is_tls(svc) else "http"
+    port, ip = svc.port, svc.host_ip
+    h, b, c, url = {}, b"", 0, ""
+    fallback = 0
+    for _ in range(5):
+        url = f"{scheme}://{ip}:{port}{path}"
+        h, b, c = _http_get(url, host)
+        if c == 0 and fallback and fallback != port:
+            # 'http://box.htb/' from a site on 8080 names no port: the default
+            # port answered nothing, so the name is served where we came from
+            port, fallback = fallback, 0
+            url = f"{scheme}://{ip}:{port}{path}"
+            h, b, c = _http_get(url, host)
+        loc = _hdr(h, "Location")
+        if c not in (301, 302, 303, 307, 308) or not loc:
+            return h, b, c, f"{scheme}://{host or ip}:{port}{path}", host
+        nxt = urllib.parse.urlsplit(urllib.parse.urljoin(f"{scheme}://{host or ip}:{port}{path}", loc))
+        name = (nxt.hostname or "").lower()
+        if name and name != ip:
+            if _IP.match(name):
+                break                                   # another box: not ours to read
+            host = name
+        if nxt.hostname:
+            same_scheme = (nxt.scheme or scheme) == scheme
+            scheme = nxt.scheme or scheme
+            fallback = port if (same_scheme and not nxt.port) else 0
+            port = nxt.port or (443 if scheme == "https" else 80)
+        path = (nxt.path or "/") + (("?" + nxt.query) if nxt.query else "")
+    return h, b, c, url, host
 
 
 def _tls_cert_cn(host: str, port: int) -> str:
@@ -176,36 +233,117 @@ def _extract_version(sig, hay: str) -> str:
     return ""
 
 
+_META_GEN = re.compile(r"""<meta\s[^>]*name\s*=\s*['"]generator['"][^>]*content\s*=\s*['"]([^'"]{2,120})"""
+                       r"""|<meta\s[^>]*content\s*=\s*['"]([^'"]{2,120})['"][^>]*name\s*=\s*['"]generator""", re.I)
+
+
+def generator(html: str) -> str:
+    """The page's <meta name="generator"> (nmap's http-generator reads only
+    the IP's landing page; this reads every page searchmap fetches)."""
+    m = _META_GEN.search(html or "")
+    return (m.group(1) or m.group(2)).strip() if m else ""
+
+
+# directories robots.txt lists that are a CMS's own furniture, not an app
+_ROBOTS_SKIP = {"includes", "misc", "modules", "profiles", "scripts", "themes", "images", "img", "css", "js",
+                "fonts", "static", "assets", "cgi-bin", "tmp", "temp", "cache", "core", "vendor", "node_modules",
+                "search", "media", "files", "uploads", "lib", "libraries", "language", "plugins", "templates",
+                "components", "layouts", "cli", "bin", "logs", "xmlrpc.php", "feed", "trackback", "comments"}
+_PATH_TOKEN = re.compile(r"(?<![\w/:.])(/[A-Za-z0-9_.~%-]+(?:/[A-Za-z0-9_.~%-]+)*/?)")
+
+
+def robots_dirs(text: str, limit: int = 3) -> list[str]:
+    """Directories robots.txt asks crawlers to skip, from nmap's
+    http-robots.txt output or the file itself ('Disallow: /writeup/'): the
+    place a box often keeps its real app. CMS furniture and files are
+    skipped (files with a version go through version_files)."""
+    out = []
+    for p in _PATH_TOKEN.findall(text or ""):
+        seg = p.strip("/").split("/")[0].lower()
+        last = p.rstrip("/").rsplit("/", 1)[-1]
+        if not seg or seg in _ROBOTS_SKIP or "*" in p or ("." in last and not p.endswith("/")):
+            continue
+        p = p if p.endswith("/") else p + "/"
+        if p not in out:
+            out.append(p)
+    return out[:limit]
+
+
+def read_page(svc: Service, headers: dict, body: bytes, where: str = "") -> tuple[str, str]:
+    """Everything one fetched page says about the app behind it: response
+    headers, title, generator tag, login realm, a 'Powered by' footer and the
+    version printed beside a name already found. Used for the landing page,
+    the page a redirect lands on, robots.txt directories and --web-enum hits.
+    Returns (title, html)."""
+    from . import apps
+    text = (body or b"").decode("latin-1", "replace")
+    m = re.search(r"<title[^>]*>([^<]{1,160})</title>", text, re.I)
+    title = m.group(1).strip() if m else ""
+    apps.from_headers(svc, headers)
+    for n, v in apps.title_candidates(title):
+        apps.add_app(svc, n, v, f"page title{where}")
+    g = generator(text)
+    if g:
+        n, v = apps.generator_candidate(g)
+        apps.add_app(svc, n, v, f"generator tag{where}")
+    for n, v in apps.realm_candidates(_hdr(headers, "WWW-Authenticate")):
+        apps.add_app(svc, n, v, f"login realm{where}")
+    page = plain_text(text)
+    n, v = powered_by(page)
+    if n:
+        apps.add_app(svc, n, v, f"page footer{where}")
+    for a in svc.apps:
+        if not a["version"] and not a.get("client"):
+            v = version_near(page, a["product"])
+            if v:
+                a["version"], a["source"] = v, a["source"] + f" + version on the page{where}"
+    return title, text
+
+
 def fingerprint(svc: Service) -> None:
     if not is_web(svc):
         return
-    base = _url(svc)
-    hdrs, body, code = _http_get(base + "/")
+    hdrs, body, code, url, vhost = fetch(svc, "/")
     if not hdrs and not body and code == 0:
         return
+    base = url.rsplit("/", 1)[0] if url.count("/") > 2 else url
+
+    def get(path: str):
+        h_, b_, c_, _, _ = fetch(svc, path, vhost)
+        return h_, b_, c_
+
+    if vhost:
+        svc.fingerprints.append({"source": "vhost", "host": vhost})
+        note = (f"the site answers as {vhost}: add '{svc.host_ip} {vhost}' to /etc/hosts to browse it; "
+                f"other sites on this IP: ffuf -u {_url(svc)}/ -H 'Host: FUZZ.{_domain(vhost)}' "
+                f"-w /usr/share/seclists/Discovery/DNS/subdomains-top1million-5000.txt -ac")
+        if note not in svc.notes:
+            svc.notes.append(note)
     text = body.decode("latin-1", "replace")
     title_m = re.search(r"<title[^>]*>([^<]{1,160})</title>", text, re.I)
     title = title_m.group(1).strip() if title_m else ""
     # a landing page that only redirects by script or meta refresh: read the
     # page it sends the browser to (ServMon: '/' -> Pages/login.htm, NVMS-1000)
     target = redirect_target(text) if len(body) < 4096 else ""
+    second = None
     if target:
-        import urllib.parse
-        url2 = urllib.parse.urljoin(base + "/", target)
-        h2, b2, c2 = _http_get(url2)
+        nxt = urllib.parse.urlsplit(urllib.parse.urljoin(url, target))
+        path2 = (nxt.path or "/") + (("?" + nxt.query) if nxt.query else "")
+        h2, b2, c2 = get(path2)
         if b2:
+            second = (h2, b2)
             t2 = b2.decode("latin-1", "replace")
             m2 = re.search(r"<title[^>]*>([^<]{1,160})</title>", t2, re.I)
             title = (m2.group(1).strip() if m2 else "") or title
             text = text + "\n" + t2
-            svc.fingerprints.append({"source": "redirect", "url": url2, "status": c2})
-    server = hdrs.get("Server", "")
-    powered = hdrs.get("X-Powered-By", "")
-    cookie = hdrs.get("Set-Cookie", "")
+            svc.fingerprints.append({"source": "redirect", "url": urllib.parse.urljoin(url, target), "status": c2})
+    server = hdrs.get("Server", "") or _hdr(hdrs, "Server")
+    powered = _hdr(hdrs, "X-Powered-By")
+    cookie = _hdr(hdrs, "Set-Cookie")
     svc.fingerprints.append({k: v for k, v in {
-        "source": "http", "url": base + "/", "status": code, "server": server,
+        "source": "http", "url": url, "status": code, "server": server,
         "title": title, "x-powered-by": powered,
-        "www-authenticate": hdrs.get("WWW-Authenticate", "")}.items() if v})
+        "www-authenticate": _hdr(hdrs, "WWW-Authenticate")}.items() if v})
 
     if is_tls(svc):
         cn = _tls_cert_cn(svc.host_ip, svc.port)
@@ -227,7 +365,7 @@ def fingerprint(svc: Service) -> None:
             if p not in probe_paths:
                 probe_paths.append(p)
     for p in probe_paths[:4]:
-        ph, pb, pc = _http_get(base + p)
+        ph, pb, pc = get(p)
         if pb:
             hay += " " + pb.decode("latin-1", "replace").lower()
             svc.fingerprints.append({"source": "probe", "url": base + p, "status": pc})
@@ -255,21 +393,24 @@ def fingerprint(svc: Service) -> None:
         if ver and re.fullmatch(r"\d{4,6}", ver):
             svc.notes.append(f"Build No: {ver} — map this build to the product's known exploits")
 
-    # applications behind the server software: our own signatures, the page
-    # title, then whatweb. Each becomes a candidate with its own CVE lookup.
+    # applications behind the server software: our own signatures, then what
+    # each page says (title, generator, realm, footer), then whatweb. Each
+    # becomes a candidate with its own CVE lookup.
     from . import apps
-    apps.from_headers(svc, hdrs)
     for prod_, ver_ in matched:
         apps.add_app(svc, prod_, ver_, "signature")
-    for n, v in apps.title_candidates(title):
-        apps.add_app(svc, n, v, "page title")
-    page = plain_text(text)
-    n, v = powered_by(page)
-    if n:
-        apps.add_app(svc, n, v, "page footer")
-    # changelog / version files the box's own robots.txt lists
-    for p in version_files(svc.scripts.get("http-robots.txt", "")):
-        _, fb, fc = _http_get(base + p)
+    read_page(svc, hdrs, body, f" on {vhost}" if vhost else "")
+    if second:
+        read_page(svc, second[0], second[1], " (redirect)")
+
+    # robots.txt: changelog/version files give a version, directories are read
+    # like pages (Writeup keeps CMS Made Simple under /writeup/)
+    robots = "" if vhost else svc.scripts.get("http-robots.txt", "")
+    if not robots:
+        rh, rb, rc = get("/robots.txt")
+        robots = rb[:8000].decode("latin-1", "replace") if rc == 200 and b"isallow" in rb else ""
+    for p in version_files(robots):
+        _, fb, fc = get(p)
         if not fb or fc != 200:
             continue
         name, ver = version_from_file(fb[:4000].decode("latin-1", "replace"))
@@ -281,11 +422,22 @@ def fingerprint(svc: Service) -> None:
             own["version"], own["source"] = ver, f"{p}"
         elif name:
             apps.add_app(svc, name, ver, p)
-    apps.from_whatweb(svc, base + "/")
-    # an identified app with no version: the version printed next to its name
-    # on the page itself (footer, login box)
-    for a in svc.apps:
-        if not a["version"] and not a.get("client"):
-            v = version_near(page, a["product"])
-            if v:
-                a["version"], a["source"] = v, a["source"] + " + version on the page"
+    for p in robots_dirs(robots):
+        dh, db, dc = get(p)
+        if dc == 200 and db:
+            t_, _ = read_page(svc, dh, db, f" at {p} (robots.txt)")
+            svc.fingerprints.append({k: v for k, v in {"source": "robots.txt dir", "url": base + p,
+                                                        "title": t_}.items() if v})
+    apps.from_whatweb(svc, f"{'https' if is_tls(svc) else 'http'}://{svc.host_ip}:{svc.port}/", host=vhost)
+    # a CMS whose way in is usually a plugin or theme: name the scanner for it
+    if any(a["product"].lower() == "wordpress" for a in svc.apps):
+        note = (f"WordPress: plugins and themes are the usual way in: wpscan --url {_url(svc)}/ "
+                f"-e ap,at --plugins-detection aggressive")
+        if note not in svc.notes:
+            svc.notes.append(note)
+
+
+def _domain(host: str) -> str:
+    """'www.box.htb' -> 'box.htb': the name subdomains hang off."""
+    parts = host.split(".")
+    return ".".join(parts[1:]) if len(parts) > 2 and parts[0] in ("www", "web", "portal") else host

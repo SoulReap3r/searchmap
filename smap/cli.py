@@ -114,6 +114,9 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("--cve", action="store_true", help="add nmap vuln/vulners NSE")
     p.add_argument("--deep-enum", action="store_true", help="include credentialed enum steps")
     p.add_argument("--no-fp", action="store_true", help="skip active web fingerprinting")
+    p.add_argument("--web-enum", action="store_true",
+                   help="after the fingerprint, brute-force each web port (ffuf subdomains of any name the port "
+                        "gives away, feroxbuster one level of common.txt) and fingerprint every hit; minutes per port")
     p.add_argument("--quick", action="store_true",
                    help="version detection at intensity 5: about half the time; on Metasploitable 3 it missed "
                         "Java RMI on 1617 and GlassFish admin on 4848, so not the default")
@@ -290,6 +293,7 @@ class _Run:
         self.svc_pool = ThreadPoolExecutor(max_workers=max(1, a.workers))
         self.snmp = not a.no_udp and policy.allows("snmp_probe")
         self.fp = not a.no_fp and policy.allows("active_fingerprint")
+        self.web_enum = self.fp and getattr(a, "web_enum", False) and policy.allows("web_enum")
 
     # -- what the report says it used --------------------------------------
     def _sources(self, snmp: bool, fp: bool) -> list[str]:
@@ -475,6 +479,22 @@ def _analyse_host(h, run: _Run) -> None:
             run.doing(h.ip, f"fingerprinting {len(webs)} web")
             list(run.svc_pool.map(web.fingerprint, webs))
             run.used.add("active-fingerprint")
+        if webs and run.web_enum:
+            from .discovery import webenum
+            run.doing(h.ip, f"brute-forcing {len(webs)} web")
+            for s_, lines in zip(webs, run.svc_pool.map(webenum.enumerate_port, webs)):
+                for ln in lines:
+                    run.say(f"[i] {h.ip}:{s_.port} found {ln}")
+            run.used.add("web-enum")
+        elif webs:
+            # the landing page named nothing: say what would look further
+            for s_ in webs:
+                if not s_.apps and (s_.fingerprints or s_.scripts.get("http-title")):
+                    hint = ("nothing on the landing page names an app: rerun with --web-enum, or "
+                            f"feroxbuster -u {web._url(s_)} -w /usr/share/seclists/Discovery/Web-Content/"
+                            "raft-medium-directories.txt")
+                    if hint not in s_.notes:
+                        s_.notes.append(hint)
     lap("web")
 
     # operator overrides: the version you read off the box beats the banner

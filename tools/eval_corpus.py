@@ -11,6 +11,7 @@ and the attack-surface order is computed the way the terminal report does.
   python3 tools/eval_corpus.py --tops     # also print each box's top 3
   python3 tools/eval_corpus.py --offline  # cache only: fast, for before/after on one cache
   python3 tools/eval_corpus.py --with-b6  # also the batch 6 hold-out (tools/corpus_b6.py)
+  python3 tools/eval_corpus.py --with-b7  # also the batch 7 hold-out (tools/corpus_b7.py)
 
 Reported per box: the rank of the expected CVE in the default attack surface,
 with the "unverified + KEV + exploit" promotion ON and OFF. 'absent' means the
@@ -20,6 +21,7 @@ to see what gets promoted when nothing should be.
 """
 import copy
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -419,6 +421,12 @@ if "--with-b6" in sys.argv:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from corpus_b6 import BOXES_B6                               # noqa: E402
     BOXES = BOXES + BOXES_B6
+# Batch 7: the same kind of hold-out, built after the batch 6 fixes; it may
+# quote pages a GET returns (pages=), which the live fingerprint reads.
+if "--with-b7" in sys.argv:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from corpus_b7 import BOXES_B7                               # noqa: E402
+    BOXES = BOXES + BOXES_B7
 
 
 def hi(f):
@@ -478,6 +486,9 @@ def main():
             apps.from_nmap_scripts(s)
             apps.from_reply(s)
             apps.from_extrainfo(s)
+            pages = d.pop("pages", None)
+            if pages:
+                _fingerprint_from_pages(s, pages, headers)
             services.append(s)
         engine.share_versions(services)
         distro.infer(services)
@@ -510,12 +521,13 @@ def main():
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "B5", "B6", "H ", "R "))),
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "B5", "B6", "B7", "H ", "R "))),
                         ("batch 2 (added after)", lambda n: n.startswith("B2")),
                         ("batch 3 (added after)", lambda n: n.startswith("B3")),
                         ("batch 4 (added after)", lambda n: n.startswith("B4")),
                         ("batch 5 (blind: scored before any change)", lambda n: n.startswith("B5")),
                         ("batch 6 (hold-out: scored once, after the batch 5 fixes)", lambda n: n.startswith("B6")),
+                        ("batch 7 (hold-out: scored once, after the batch 6 fixes)", lambda n: n.startswith("B7")),
                         ("header boxes", lambda n: n.startswith("H ")),
                         ("real scans", lambda n: n.startswith("R "))):
         scored = [r for r in rows if r[1] and pick(r[0])]
@@ -539,6 +551,44 @@ def main():
         for kind, (ok, n) in tally.items():
             if n:
                 print(f"{kind}: {ok}/{n}")
+
+
+def _fingerprint_from_pages(s, pages, headers):
+    """Run the live web fingerprint against the pages a write-up quotes
+    instead of the network: key '/path' is a request to the box's IP,
+    'http://vhost/path' one with that Host header. A '/' the box has no entry
+    for is what nmap saw: its 'Did not follow redirect to X' or its title.
+    Pages nobody quoted answer nothing. whatweb and the TLS certificate are
+    not modelled."""
+    import urllib.parse
+    from smap.fingerprint import web
+    from smap.fingerprint import apps as _apps
+
+    def fake(url, host=""):
+        u = urllib.parse.urlsplit(url)
+        path = u.path + ("?" + u.query if u.query else "")
+        keys = ([f"{u.scheme}://{host}{path}", f"http://{host}{path}", f"https://{host}{path}",
+                 f"{u.scheme}://{host}:{u.port}{path}"] if host else [path])
+        for k in keys:
+            if k in pages:
+                pg = pages[k]
+                return dict(pg.get("headers", {})), pg.get("body", "").encode("latin-1", "replace"), pg.get("status", 200)
+        if not host and path == "/":
+            title = s.scripts.get("http-title", "")
+            m = re.search(r"redirect to (\S+)", title)
+            if m:
+                return {"Location": m.group(1)}, b"", 302
+            if headers or title:
+                first = title.splitlines()[0] if title else ""
+                return dict(headers), f"<title>{first}</title>".encode(), 200
+        return {}, b"", 0
+
+    saved = (web._http_get, web._tls_cert_cn, _apps.available)
+    web._http_get, web._tls_cert_cn, _apps.available = fake, (lambda *a: ""), (lambda: False)
+    try:
+        web.fingerprint(s)
+    finally:
+        web._http_get, web._tls_cert_cn, _apps.available = saved
 
 
 def _found_versions(s):

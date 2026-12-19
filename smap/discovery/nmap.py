@@ -96,7 +96,10 @@ VERSION_SCRIPTS = ["rpcinfo", "rdp-ntlm-info", "http-ntlm-info", "ms-sql-ntlm-in
                    "imap-ntlm-info", "pop3-ntlm-info", "telnet-ntlm-info",
                    os.path.join(NSE_DIR, "smap-smb-ntlm-info.nse"),
                    os.path.join(NSE_DIR, "smap-winrm-ntlm-info.nse"),
-                   os.path.join(NSE_DIR, "smap-irc-version.nse")]
+                   os.path.join(NSE_DIR, "smap-irc-version.nse"),
+                   # a safe, single-handshake test on TLS ports: Heartbleed is a
+                   # library bug no banner shows (Valentine's Apache 2.2.22)
+                   "ssl-heartbleed"]
 
 
 def version_scripts(cve: bool = False) -> list[str]:
