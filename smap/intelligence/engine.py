@@ -39,7 +39,12 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
     # label so findings say "detected build 14710, not comparable" not "unknown"
     build_label = version.strip() if (version and not match_version) else ""
 
-    raw = nvd.fetch_cves(cpe, offline=offline)
+    # A bare release line ('Drupal 7' from a generator tag): NVD's exact match
+    # for '7' misses every range written as 7.0 - 7.58 (Drupalgeddon2). Fetch
+    # the product's whole list and let assess() keep what touches the 7.x line.
+    line = match_version if re.fullmatch(r"\d{1,2}", match_version) else ""
+    fetch = cpe.with_version("*") if line else cpe
+    raw = nvd.fetch_cves(fetch, offline=offline)
     # The same product under ANY vendor: NVD accepts a wildcard vendor in the
     # match string, which covers vendor renames without a table of them. Only
     # for a distinctive product name - 'server' or 'manager' under every
@@ -48,16 +53,16 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
     if any_vendor:
         from ..core.cpe import CPE as _CPE
         ids = {c.get("id") for c in raw}
-        raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, cpe.version), offline=offline)
+        raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, fetch.version), offline=offline)
                      if c.get("id") not in ids]
     # a vendor rename (zohocorp:manageengine_X was manageengine:X): the old
     # name still holds older CVEs (CVE-2014-5301, ServiceDesk Plus)
     old_name = cpe.renamed()
     if old_name:
         ids = {c.get("id") for c in raw}
-        raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*") if not match_version else old_name,
+        raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*") if (line or not match_version) else old_name,
                                                offline=offline) if c.get("id") not in ids]
-        if match_version:
+        if match_version and not line:
             ids = {c.get("id") for c in raw}
             raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*"), offline=offline)
                          if c.get("id") not in ids]
@@ -591,13 +596,17 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
         # as build numbers, so look it up as 3000.0, which is the same release.
         look = app["version"] + ".0" if re.fullmatch(r"\d{4,}", app["version"] or "") else app["version"]
         found, _ = discover_cves(app["product"], look, offline=offline,
-                                 include_not_applicable=include_not_applicable, resolved=cpe)
+                                 include_not_applicable=True, resolved=cpe)
+        judged = frozenset(f.cve_id for f in found)
+        if not include_not_applicable:
+            found = [f for f in found if f.confidence != Confidence.NOT_APPLICABLE]
         for f in found:
             if f.cve_id not in have:
                 f.component = app["product"]
                 svc.findings.append(f)
                 have.add(f.cve_id)
         if exploitdb.available():
+            _app_exploit_leads(svc, app, offline=offline, judged=judged | have)
             q = f'{app["product"]} {app["version"]}'.strip()
             seen = {e.edb_id for e in svc.exploits}
             app_ex = [e for e in exploitdb.by_query(q) if e.edb_id not in seen][:5]
@@ -671,7 +680,17 @@ def distro_of(svc: Service) -> str:
 
 _HOT_TITLE = re.compile(r"(?i)remote code|\brce\b|code execution|command execution|command injection|"
                         r"remote file inclusion|\brfi\b|arbitrary file upload|file upload|unauth|sql injection|"
-                        r"authentication bypass|backdoor")
+                        r"authentication bypass|backdoor|local file inclusion|\blfi\b|file inclusion|"
+                        r"directory traversal|path traversal|arbitrary file (?:read|download|disclosure)")
+# within the hot titles, what to show first: code execution, then a way past
+# the login, then reading files (an LFI is often the way in, but after an RCE)
+_TITLE_TIER = [re.compile(r"(?i)remote code|\brce\b|code execution|command execution|command injection|"
+                          r"remote file inclusion|\brfi\b|file upload|backdoor"),
+               re.compile(r"(?i)unauth|sql injection|authentication bypass")]
+
+
+def _title_tier(title: str) -> int:
+    return next((i for i, rx in enumerate(_TITLE_TIER) if rx.search(title or "")), len(_TITLE_TIER))
 
 
 _CAMEL = re.compile(r"[A-Z]{2,}(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|[A-Z]+|\d+")
@@ -717,7 +736,13 @@ def abbreviates(title: str, name: str) -> bool:
     return True
 
 
-def _app_exploit_leads(svc: Service, app: dict, *, offline: bool) -> None:
+def _app_exploit_leads(svc: Service, app: dict, *, offline: bool, judged: frozenset = frozenset()) -> None:
+    """Remote exploits whose title names the app become leads. judged: the
+    CVEs NVD already assessed for this app and version (kept or ruled out);
+    an exploit for one of those adds nothing, so a CVE NVD ruled out is not
+    brought back. Exploits with no CVE id (PHP 8.1.0-dev 'User-Agentt'
+    backdoor) and CVEs filed under another product (FreePBX / Elastix 2.2.0
+    RCE) still become leads."""
     if not exploitdb.available():
         return
     name, ver = app["product"], app.get("version") or ""
@@ -732,8 +757,11 @@ def _app_exploit_leads(svc: Service, app: dict, *, offline: bool) -> None:
         exs = [e for e in exploitdb.by_query(name.split()[0]) if abbreviates(e.title, name) and keep(e)]
     app["exploits"] = exs[:5]
     have = {f.cve_id for f in svc.findings}
+    exs.sort(key=lambda e: _title_tier(e.title))
     for e in exs[:3]:
         ids = e.cves or []
+        if ids and all(c in judged for c in ids):
+            continue
         if ids:
             for cid in ids[:2]:
                 if cid in have:
@@ -902,6 +930,14 @@ def enrich_service(svc: Service, *, offline: bool = False,
         svc.access = "open shell, no login (nmap matched a bind-shell banner)"
     svc.default_creds, svc.default_creds_source = creds.for_service(
         svc.product, svc.name, tuple(a["product"] for a in svc.apps if not a.get("client")))
+    # a login prompt that names its account (nmap's http-auth realm, the
+    # WWW-Authenticate header the fingerprint saw): that account goes first
+    prompt = " ".join([svc.scripts.get("http-auth", "")] +
+                      [str(fp.get("www-authenticate", "")) for fp in svc.fingerprints])
+    user = creds.prompt_user(prompt)
+    if user:
+        svc.default_creds, svc.default_creds_source = creds.lead_with_user(
+            svc.default_creds, svc.default_creds_source, user)
     if _WINDOWS_PLUMBING.match(svc.product or "") and not windows_smb_banner(svc):
         svc.findings = []
         _script_findings(svc, offline=offline)

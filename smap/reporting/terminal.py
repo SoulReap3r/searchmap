@@ -162,8 +162,7 @@ def _creds_lines(c: Console, svc: Service) -> None:
         _field(c, "creds", f"[dim]long shot  {joined}{extra}\n{where} · more: {escape(more)}[/]")
     else:
         lead = "also try" if svc.creds_tested else "try"
-        where = {"curated": "known default", _creds.FEED_SOURCE: "DefaultCreds"}.get(
-            src, "known default + DefaultCreds")
+        where = _creds_where(src)
         _field(c, "creds", f"[grey62]{lead}[/]  [bold bright_red]{joined}[/]{extra}\n[dim]{where} · more: {escape(more)}[/]",
                "bold bright_red")
 
@@ -576,11 +575,18 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
 _CONF_RANK = {"CONFIRMED": 0, "PROBABLE": 1, "POSSIBLE": 2, "UNKNOWN": 3}
 
 
+def _creds_where(src: str) -> str:
+    from ..intelligence import creds as _creds
+    if src.startswith(_creds.PROMPT_SOURCE):
+        return "the login prompt names this account"
+    return {"curated": "known default", _creds.FEED_SOURCE: "DefaultCreds"}.get(src, "known default + DefaultCreds")
+
+
 def _creds_tier(svc: Service) -> int:
     src = svc.default_creds_source
     if svc.creds_tested:
         return 0                                  # answered / tested valid
-    if "curated" in src:
+    if "curated" in src or src.startswith("login prompt"):
         return 1
     if src == "defaultcreds":
         return 2
@@ -628,8 +634,7 @@ def _creds_block(c: Console, h, max_rows: int = 8) -> None:
                 what = Text("  ·  ".join(_cred_label(s, x) for x in todo[:3]), style="bold bright_red")
                 if len(todo) > 3:
                     what.append(f"  +{len(todo) - 3}", style="dim")
-                src = {"curated": "known default", _creds.FEED_SOURCE: "DefaultCreds"}.get(
-                    s.default_creds_source, "known default + DefaultCreds")
+                src = _creds_where(s.default_creds_source)
             t.add_row(port, label, what, src)
         c.print(Padding(t, (0, 0, 0, 4)))
     if len(specific) > max_rows:

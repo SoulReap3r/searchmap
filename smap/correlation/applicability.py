@@ -166,6 +166,38 @@ def _bounds(m: dict) -> dict:
     }
 
 
+def _major(v: str) -> str:
+    m = re.match(r"\d+", v or "")
+    return m.group(0) if m else ""
+
+
+def _line_meets(line: str, b: dict) -> bool:
+    """Does an NVD range reach any release on the line ('7' = 7.0 up to, not
+    including, 8)?"""
+    from ..core.versioning import compare as _cmp, InvalidVersion
+
+    def pad(v: str) -> str:               # '7' and '7.0' are the same point here
+        return v + ".0" * max(0, 2 - v.count(".")) if re.fullmatch(r"\d+(?:\.\d+)*", v) else v
+
+    def compare(a: str, b2: str) -> int:
+        return _cmp(pad(a), pad(b2))
+    nxt = str(int(line) + 1)
+    try:
+        lo_in, lo_ex = b["start_including"], b["start_excluding"]
+        hi_in, hi_ex = b["end_including"], b["end_excluding"]
+        if lo_in and compare(lo_in, nxt) >= 0:
+            return False
+        if lo_ex and compare(lo_ex, nxt) >= 0:
+            return False
+        if hi_ex and compare(hi_ex, line) <= 0:
+            return False
+        if hi_in and compare(hi_in, line) < 0:
+            return False
+    except InvalidVersion:
+        return True
+    return True
+
+
 def _range_text(crit: CPE, b: dict) -> str:
     if crit.has_version:
         return f"= {crit.version}"
@@ -238,6 +270,8 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "", any_vendor: bool
     # Tracked per verdict below; a solid match at the same confidence clears it.
     best_weak = ""
     digits = _build_major_digits(detected)
+    # 'Drupal 7' (a generator tag, a title): the release line, not release 7.0
+    line = version if version and re.fullmatch(r"\d{1,2}", version) else ""
 
     for m, crit, op in our:
         b = _bounds(m)
@@ -250,7 +284,19 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "", any_vendor: bool
         elif build_label and not crit.has_version:
             weak = build_major_weakness(build_label, b, digits)
 
-        if crit.has_version:                       # exact version pin
+        if line and crit.has_version:              # a release line against a pin
+            if _major(crit.version) == line:
+                conf, ev = Confidence.PROBABLE, (f"NVD pins {crit.version}; the target is on the {line}.x line, "
+                                                 f"exact release unknown")
+            else:
+                conf, ev = Confidence.NOT_APPLICABLE, f"affects only {crit.version}, target is {line}.x"
+        elif line and has_any_bound(**b):          # a release line against a range
+            if _line_meets(line, b):
+                conf, ev = Confidence.PROBABLE, (f"affects {rng}, which reaches the {line}.x line; "
+                                                 f"exact release unknown")
+            else:
+                conf, ev = Confidence.NOT_APPLICABLE, f"affects {rng}; the target is on the {line}.x line"
+        elif crit.has_version:                     # exact version pin
             if version is None:
                 conf, ev = Confidence.POSSIBLE, f"CVE pins version {crit.version}; {unk}"
             elif eq(version, crit.version) or _same_pin(crit, version):

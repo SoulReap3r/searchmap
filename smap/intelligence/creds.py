@@ -356,6 +356,33 @@ def for_service(product: str, name: str = "", apps: tuple[str, ...] = ()) -> tup
     return lookup(name, exact=True) if name else ([], "")
 
 
+PROMPT_SOURCE = "login prompt"
+# 'Basic realm=MFP Firmware Update Center. Please enter password for admin',
+# 'Enter the password for user operator': the prompt names the account
+_PROMPT_USER = re.compile(r"(?i)\b(?:password|passphrase|credentials)\s+for\s+(?:the\s+)?(?:user\s+|account\s+)?"
+                          r"['\"]?([A-Za-z0-9_.@-]{2,32})|\buser(?:name)?\s*[:=]\s*['\"]?([A-Za-z0-9_.@-]{2,32})")
+_NOT_USER = {"the", "this", "your", "user", "access", "realm", "login", "a", "an", "account", "site", "server"}
+
+
+def prompt_user(text: str) -> str:
+    """The account a login prompt names, or ''."""
+    for m in _PROMPT_USER.finditer(text or ""):
+        u = (m.group(1) or m.group(2) or "").rstrip(".")
+        if u and u.lower() not in _NOT_USER:
+            return u
+    return ""
+
+
+def lead_with_user(creds: list[str], src: str, user: str) -> tuple[list[str], str]:
+    """Put the named account first: its known defaults, then the passwords
+    people set on a named account (its own name, password, admin, blank)."""
+    own = [c for c in creds if c.split(":", 1)[0].lower() == user.lower()]
+    guesses = [f"{user}:{p}" for p in (user, "password", "admin", "")]
+    first = list(dict.fromkeys(own + guesses))
+    rest = [c for c in creds if c not in first]
+    return first + rest, PROMPT_SOURCE + ("+" + src if src else "")
+
+
 def search(keyword: str) -> list[tuple[str, str, str]]:
     """Manual lookup, like `creds search`: (source, product, 'user:pass') for
     every curated key and feed vendor containing the keyword. Unlike the

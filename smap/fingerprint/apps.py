@@ -32,7 +32,14 @@ _STOP = {
     "coming soon", "web", "website", "panel", "console", "about", "contact", "blog", "news",
     "404", "403", "500", "401", "unauthorized", "bad request", "redirect", "redirecting", "loading",
     "new tab", "my site", "my blog", "my website", "example", "hello world", "status", "api", "docs",
+    "login page", "log in page", "sign in page", "user login", "admin login", "index of",
 }
+# page furniture around a product name: 'Login to Cacti', 'Welcome to nginx',
+# 'Cacti Login', 'Elastix - Login page'
+_TITLE_LEAD = re.compile(r"(?i)^(?:welcome\s+to|log\s*in\s+to|login\s+to|log\s*into|sign\s*in\s+to|sign\s*into)\s+")
+_TITLE_TAIL = re.compile(r"(?i)\s+(?:log\s*in|login|sign\s*in)(?:\s+page)?$")
+# a chunk that is the box's own address or host name, not a product
+_ADDR = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|[a-z0-9-]+(?:\.[a-z0-9-]+)+)$")
 _NO_TITLE = re.compile(r"doesn't have a title|did not follow redirect|requested resource", re.I)
 _VER = re.compile(r"^(.*?)[\s/v]+(\d+(?:\.\d+){0,3}[\w.-]*)$")
 
@@ -116,11 +123,14 @@ def title_candidates(title: str) -> list[tuple[str, str]]:
     """'Home | Mezzanine' -> [('Mezzanine', '')].  'Gitea: Git with a cup of
     tea' -> [('Gitea', '')]. Chunks of more than three words are prose, unless
     they read as a product name ('Simple PHP Photo Gallery')."""
-    if not title or _NO_TITLE.search(title):
-        return []
+    if not title or _NO_TITLE.search(title) or re.match(r"(?i)\s*index of\b", title):
+        return []                                  # no title, or a directory listing
     out = []
     # "Dashboard [Jenkins]": Jenkins puts its own name in brackets on every page
     for chunk in re.split(r"\s*[|–—·»:\[\]]\s*|\s+-\s+", title):
+        chunk = _TITLE_TAIL.sub("", _TITLE_LEAD.sub("", chunk.strip())).rstrip("!. ")
+        if _ADDR.match(chunk.strip()):
+            continue
         name, ver = _split_name_version(chunk)
         low = name.lower().strip()
         if (not low or low in _STOP or (len(name.split()) > 3 and not _product_like(name))
@@ -178,8 +188,10 @@ def from_extrainfo(svc: Service) -> None:
 
 
 # Headers whose 'name/version' tokens are not an application behind the port:
-# the server's own banner (read elsewhere), the language runtime, plumbing.
-_HDR_SKIP = {"server", "x-powered-by", "x-aspnet-version", "x-aspnetmvc-version", "content-type", "accept",
+# the server's own banner (read elsewhere), plumbing. X-Powered-By is read:
+# 'PHP/8.1.0-dev' is the runtime stating its exact build (whatweb reports the
+# same header live; a runtime with no version is skipped by the engine).
+_HDR_SKIP = {"server", "x-aspnet-version", "x-aspnetmvc-version", "content-type", "accept",
              "user-agent", "date", "etag", "last-modified", "set-cookie", "location", "link", "alt-svc",
              "content-security-policy", "strict-transport-security", "upgrade"}
 _HDR_TOKEN = re.compile(r"(?<![\w/])([A-Za-z][A-Za-z0-9_.+-]{1,30})/v?(\d[\w.-]{0,20})")

@@ -98,4 +98,25 @@ def name_version(text: str) -> tuple[str, str]:
             words.pop(0)
         if words and re.search(r"[A-Za-z]{3}", words[0]):
             return " ".join(words), m.group(2)
-    return "", ""
+    return _bare_name(text or ""), ""
+
+
+_NAME_WORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
+
+
+def _bare_name(text: str) -> str:
+    """A device or daemon that names itself without a number ('HP JetDirect'
+    then a password prompt): the reply's first line, when that line is a short
+    name and nothing else - two to four words, one of them capitalised past the
+    first letter or all capitals ('JetDirect', 'HP'), none a protocol word."""
+    first = next((l.strip() for l in text.split("⏎") if l.strip()), "")
+    if not first or first.upper().startswith(("HTTP/", "SSH-", "RTSP/", "SIP/")):
+        return ""
+    words = first.split()
+    if not 2 <= len(words) <= 4 or not all(_NAME_WORD.match(w) for w in words):
+        return ""
+    if any(w.lower() in _NOT_PRODUCT for w in words):
+        return ""
+    if not any(re.search(r"[a-z][A-Z]|^[A-Z]{2,}$", w) for w in words):
+        return ""                         # 'Access denied', 'Please wait': plain words, not a name
+    return first

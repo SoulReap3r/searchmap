@@ -21,7 +21,10 @@ WEB_PORTS = {80, 443, 8080, 8443, 8000, 8008, 8888, 7001, 9090, 5000, 3000, 8081
 def is_web(svc: Service) -> bool:
     n = svc.name.lower()
     return (svc.port in WEB_PORTS or "http" in n or svc.tunnel == "ssl"
-            or n in ("https-alt", "wsmans", "sun-answerbook"))
+            or n in ("https-alt", "wsmans", "sun-answerbook")
+            # nmap could not name it, but it answered nmap's probes in HTTP
+            # (request-baskets on 55555 is 'unknown' with a 302 to /web)
+            or (getattr(svc, "reply", "") or "").startswith("HTTP/"))
 
 
 def is_tls(svc: Service) -> bool:
@@ -75,6 +78,93 @@ def _tls_cert_cn(host: str, port: int) -> str:
     return ""
 
 
+# ---- landing-page evidence: pure functions, unit-tested without a network ----
+
+_JS_REDIRECT = re.compile(r"""(?:window|document|self|top)?\.?location(?:\.href)?\s*=\s*['"]([^'"]{1,200})['"]""", re.I)
+_META_REFRESH = re.compile(r"""<meta[^>]+http-equiv\s*=\s*['"]?refresh['"]?[^>]*content\s*=\s*['"]?\s*\d+\s*;\s*url\s*=\s*([^'" >]{1,200})""", re.I)
+
+
+def redirect_target(html: str) -> str:
+    """A page that only sends the browser elsewhere ('window.location.href =
+    "Pages/login.htm"', a meta refresh). urllib follows 30x itself; these it
+    does not. Only same-site relative or absolute paths are returned."""
+    for rx in (_META_REFRESH, _JS_REDIRECT):
+        m = rx.search(html or "")
+        if m:
+            target = m.group(1).strip()
+            if not re.match(r"(?i)[a-z][a-z0-9+.-]*:", target) and not target.startswith("//"):
+                return target
+    return ""
+
+
+def plain_text(html: str) -> str:
+    html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html or "")
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
+
+
+_VER_WORD = re.compile(r"(?i)\b(?:version|ver\.?|v)\s*:?\s*(\d+\.\d+(?:\.\d+){0,2})\b")
+
+
+def version_near(text: str, name: str, window: int = 100) -> str:
+    """The version printed next to an identified product on its own page:
+    'Version 1.2.22 | (c) 2004-2022 - The Cacti Group', 'Powered by
+    request-baskets | Version: 1.2.1', 'Webmin 1.580'."""
+    if not text or not name:
+        return ""
+    for m in re.finditer(re.escape(name), text, re.I):
+        lo, hi = max(0, m.start() - window), m.end() + window
+        after = text[m.end():hi]
+        d = re.match(r"\s*v?(\d+\.\d+(?:\.\d+){0,2})\b", after)
+        if d:
+            return d.group(1)
+        near = _VER_WORD.search(after) or _VER_WORD.search(text[lo:m.start()])
+        if near:
+            return near.group(1)
+    return ""
+
+
+_POWERED = re.compile(r"(?i)\bpowered\s+by\s*:?\s*([A-Za-z][\w.+-]*(?:\s+[A-Z][\w.+-]*){0,3})")
+
+
+def powered_by(text: str) -> tuple[str, str]:
+    """'Powered by request-baskets | Version: 1.2.1' -> ('request-baskets', '1.2.1')."""
+    m = _POWERED.search(text or "")
+    if not m:
+        return "", ""
+    name = re.sub(r"\s+v?\d[\d.]*$", "", m.group(1)).strip(" .-")
+    return name, version_near(text[m.start():m.start() + 200], name)
+
+
+_VERSION_FILE = re.compile(r"(?i)(/[\w./-]*?(?:changelog|changes|version|release[-_]?notes|readme)(?:\.txt|\.md)?)(?=\s|$)")
+
+
+def version_files(robots: str) -> list[str]:
+    """Paths in nmap's http-robots.txt output that name a changelog, version
+    or readme file: Drupal lists /CHANGELOG.txt, whose first line is
+    'Drupal 7.54, 2017-02-01'."""
+    out = []
+    for m in _VERSION_FILE.finditer(robots or ""):
+        p = m.group(1)
+        if p not in out and "*" not in p:
+            out.append(p)
+    return out[:2]
+
+
+_FILE_LINE = re.compile(r"^\s*(?:[-=#*\s]*)([A-Z][A-Za-z0-9 ._+-]{1,40}?)\s+v?(\d+\.\d+(?:\.\d+){0,2})\b")
+
+
+def version_from_file(text: str) -> tuple[str, str]:
+    """The first 'Name x.y.z' line of a changelog or version file."""
+    for line in (text or "").splitlines()[:15]:
+        m = _FILE_LINE.match(line)
+        if m and m.group(1).strip().lower() not in ("version", "release", "changes", "changelog"):
+            return m.group(1).strip(), m.group(2)
+        m = re.match(r"^\s*v?(\d+\.\d+(?:\.\d+){0,2})\s*$", line)
+        if m:
+            return "", m.group(1)
+    return "", ""
+
+
 GENERIC_PRODUCTS = {"", "appmanager", "httpd", "http", "https-alt", "ssl/https-alt", "unknown"}
 
 
@@ -96,12 +186,26 @@ def fingerprint(svc: Service) -> None:
     text = body.decode("latin-1", "replace")
     title_m = re.search(r"<title[^>]*>([^<]{1,160})</title>", text, re.I)
     title = title_m.group(1).strip() if title_m else ""
+    # a landing page that only redirects by script or meta refresh: read the
+    # page it sends the browser to (ServMon: '/' -> Pages/login.htm, NVMS-1000)
+    target = redirect_target(text) if len(body) < 4096 else ""
+    if target:
+        import urllib.parse
+        url2 = urllib.parse.urljoin(base + "/", target)
+        h2, b2, c2 = _http_get(url2)
+        if b2:
+            t2 = b2.decode("latin-1", "replace")
+            m2 = re.search(r"<title[^>]*>([^<]{1,160})</title>", t2, re.I)
+            title = (m2.group(1).strip() if m2 else "") or title
+            text = text + "\n" + t2
+            svc.fingerprints.append({"source": "redirect", "url": url2, "status": c2})
     server = hdrs.get("Server", "")
     powered = hdrs.get("X-Powered-By", "")
     cookie = hdrs.get("Set-Cookie", "")
     svc.fingerprints.append({k: v for k, v in {
         "source": "http", "url": base + "/", "status": code, "server": server,
-        "title": title, "x-powered-by": powered}.items() if v})
+        "title": title, "x-powered-by": powered,
+        "www-authenticate": hdrs.get("WWW-Authenticate", "")}.items() if v})
 
     if is_tls(svc):
         cn = _tls_cert_cn(svc.host_ip, svc.port)
@@ -159,4 +263,29 @@ def fingerprint(svc: Service) -> None:
         apps.add_app(svc, prod_, ver_, "signature")
     for n, v in apps.title_candidates(title):
         apps.add_app(svc, n, v, "page title")
+    page = plain_text(text)
+    n, v = powered_by(page)
+    if n:
+        apps.add_app(svc, n, v, "page footer")
+    # changelog / version files the box's own robots.txt lists
+    for p in version_files(svc.scripts.get("http-robots.txt", "")):
+        _, fb, fc = _http_get(base + p)
+        if not fb or fc != 200:
+            continue
+        name, ver = version_from_file(fb[:4000].decode("latin-1", "replace"))
+        if not ver:
+            continue
+        svc.fingerprints.append({"source": "version file", "url": base + p, "line": f"{name} {ver}".strip()})
+        own = next((a for a in svc.apps if name and a["product"].lower().split()[0] in name.lower()), None)
+        if own is not None and (not own["version"] or ver.startswith(own["version"])):
+            own["version"], own["source"] = ver, f"{p}"
+        elif name:
+            apps.add_app(svc, name, ver, p)
     apps.from_whatweb(svc, base + "/")
+    # an identified app with no version: the version printed next to its name
+    # on the page itself (footer, login box)
+    for a in svc.apps:
+        if not a["version"] and not a.get("client"):
+            v = version_near(page, a["product"])
+            if v:
+                a["version"], a["source"] = v, a["source"] + " + version on the page"

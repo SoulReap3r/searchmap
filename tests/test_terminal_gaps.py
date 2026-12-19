@@ -343,7 +343,9 @@ def test_apps_from_response_headers():
                           "X-Powered-By": "PHP/5.4.16", "Via": "1.1 varnish/6.0", "X-Jenkins": "2.60.3",
                           "Date": "Fri, 04 Dec 2026 10:00:00 GMT"})
     got = {(a["product"], a["version"]) for a in s.apps}
-    assert got == {("salt-api", "3000"), ("varnish", "6.0"), ("jenkins", "2.60.3")}
+    # X-Powered-By is read since 2026-12-20: 'PHP/8.1.0-dev' is the way in on
+    # its own (blind batch 5, Knife), and whatweb reports the same header live
+    assert got == {("salt-api", "3000"), ("varnish", "6.0"), ("jenkins", "2.60.3"), ("PHP", "5.4.16")}
 
 
 def test_go_first_needs_every_condition():
