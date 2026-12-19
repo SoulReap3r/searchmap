@@ -47,7 +47,11 @@ def lookup(cve_id: str) -> Optional[dict]:
 
 
 def is_kev(cve_id: str) -> bool:
-    return cve_id in _index()
+    """On CISA's list, or (with a token) on VulnCheck's larger KEV list."""
+    if cve_id in _index():
+        return True
+    from . import vulncheck
+    return vulncheck.is_kev(cve_id)
 
 
 def have_feed() -> bool:

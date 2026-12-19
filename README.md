@@ -64,12 +64,14 @@ surface across every host comes last. A saved `--xml` scan prints in scan order.
 | FIRST **EPSS** | exploitation probability | API (cached) | from cache |
 | CISA **KEV** | actively-exploited flag | feed + NVD inline | `update-db` feed |
 | **Exploit-DB** | public exploits / PoCs | local `searchsploit` | local |
+| **VulnCheck KEV** (optional, free token) | exploit repositories for known-exploited CVEs, shown on findings | daily backup download | local index |
 | **nmap NSE** | version-less protocol bugs (MS17-010) | `--cve` | n/a |
 
 Everything is cached under `~/.local/share/searchmap/`. `--offline` serves only
 cached intel. **Privacy:** queries carry only public product ids / CVE ids — the
 target IP and your identity never leave the box. Set `NVD_API_KEY` to lift the
-anonymous 5-req/30s rate limit to 50.
+anonymous 5-req/30s rate limit to 50; set `VULNCHECK_API_TOKEN` (free community
+account) for VulnCheck's exploit links.
 
 ## Exam vs lab
 
@@ -274,6 +276,18 @@ serialize round-trip, report generation, and the CLI (offline).
   (a robots.txt path's page, a vhost from the certificate, an upload handler,
   a library behind the app). The corpus cannot model `--web-enum` or pages a
   write-up did not quote, so that stage is measured live, not here.
+
+- **2026-12-20 — VulnCheck KEV: shown, not ranked (measured).** With a free
+  community token (`VULNCHECK_API_TOKEN`) searchmap keeps a daily copy of
+  VulnCheck's KEV list (6,489 CVEs, 2,150 with exploit repositories). On the
+  corpus's 105 foothold CVEs CISA KEV flags 38 and VulnCheck 61 (every CISA
+  one included). Ranked by it, all seven batches (127 boxes, offline, same
+  cache), top-3 / #1 summed: CISA only 58 / 47; VulnCheck KEV as KEV 58 / 44;
+  plus its exploit links as runnable 55 / 39. A 6,500-entry list stops
+  telling the way in from the rest, so the default (`vulncheck.MODE =
+  "links"`) shows its exploit repositories on findings (`poc` in the exploit
+  column, the GitHub URL as the command) and leaves the ranking to CISA KEV.
+  `SMAP_VULNCHECK=kev` or `kev+xdb` turns the ranking variants back on.
 
 ## Limitations / honesty
 

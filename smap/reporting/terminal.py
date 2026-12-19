@@ -77,7 +77,8 @@ def _exp_cell(f) -> Text:
     if not f.exploits:
         return Text("0", style="dim")
     kind = ("edb" if any(e.edb_id for e in f.exploits) else
-            "msf" if any(e.is_metasploit for e in f.exploits) else "link")
+            "msf" if any(e.is_metasploit for e in f.exploits) else
+            "poc" if any(e.source == "VulnCheck XDB" for e in f.exploits) else "link")
     return Text(f"{len(f.exploits)} {kind}", style="green" if kind != "link" else "dim green")
 
 
@@ -88,6 +89,10 @@ def _exploit_cmd(f) -> str:
     m = next((e for e in f.exploits if e.is_metasploit), None)
     if m:
         return f"msf {m.path}"
+    # exploit code VulnCheck links (mostly a GitHub repository): the repo itself
+    poc = next((e for e in f.exploits if e.source == "VulnCheck XDB"), None)
+    if poc:
+        return poc.url
     # a reference link only: print the real command that lists the links
     return f"links: searchmap cve {f.cve_id}" if f.exploits else "—"
 
@@ -694,7 +699,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
             # module. Revert: restore the plain `continue` for non-HIGH ids.
             lead_only = not verbose and s.confidence != "HIGH"
             for f in s.findings:
-                if lead_only and not (f.kev or any(e.edb_id or e.is_metasploit for e in f.exploits)):
+                if lead_only and not (f.kev or any(e.runnable for e in f.exploits)):
                     continue
                 if f.confidence == Confidence.NOT_APPLICABLE:
                     continue
@@ -792,7 +797,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         if any(f.go_first for f in finds[:per_host]):
             c.print("    [bold magenta]!![/] [magenta]go here first[/]: version confirmed in range, no login needed, "
                     "gives access, exploit ready.  [dim]Strong, not guaranteed - read the exploit.[/]")
-        if not any(e.edb_id or e.is_metasploit for f in finds[:per_host] for e in f.exploits):
+        if not any(e.runnable for f in finds[:per_host] for e in f.exploits):
             # version matches with nothing to run: on the corpus this is
             # mostly a box whose way in is not a CVE at all
             _say(c, "[bold yellow]no ready exploit for any of these[/] (no Exploit-DB file, no Metasploit module). "

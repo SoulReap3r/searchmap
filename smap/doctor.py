@@ -83,6 +83,10 @@ def run_doctor(argv: list[str]) -> int:
         c.print(f"  {name:10} {'[green]reachable[/]' if ok else '[red]unreachable[/]'}  [dim]{detail}[/]")
     c.print(f"  {'NVD key':10} " + ("[green]set[/]" if os.environ.get("NVD_API_KEY")
             else "[yellow]not set[/] [dim](5 req/30s; set NVD_API_KEY for 50)[/]"))
+    from .intelligence import vulncheck
+    vc_rows = len(vulncheck._index())
+    c.print(f"  {'VulnCheck':10} " + (f"[green]token set[/], KEV index {vc_rows} CVEs (mode {vulncheck.MODE})"
+            if vulncheck.token() else "[yellow]not set[/] [dim](VULNCHECK_API_TOKEN: VulnCheck KEV + exploit links)[/]"))
 
     # caches / feeds
     from .intelligence import cisa

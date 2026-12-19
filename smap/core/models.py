@@ -181,6 +181,26 @@ class ExploitRef:
     is_metasploit: bool = False
     verified: bool = False      # ExploitDB "verified" flag / KEV-backed
 
+    @property
+    def runnable(self) -> bool:
+        """Code you can run: Exploit-DB, Metasploit, or (VulnCheck mode
+        'kev+xdb') the exploit repositories VulnCheck links for a KEV CVE."""
+        if self.edb_id or self.is_metasploit:
+            return True
+        if self.source == "VulnCheck XDB":
+            from ..intelligence import vulncheck
+            return vulncheck.MODE == "kev+xdb"
+        return False
+
+    @property
+    def scored(self) -> bool:
+        """Counts in the ranking at all. VulnCheck's links are shown, but in
+        its default 'links' mode they move nothing (measured: see vulncheck)."""
+        if self.source == "VulnCheck XDB":
+            from ..intelligence import vulncheck
+            return vulncheck.MODE == "kev+xdb"
+        return True
+
 
 @dataclass
 class CveFinding:
@@ -255,7 +275,7 @@ class CveFinding:
         Metasploit module); the number must not hide them."""
         if self.cvss_severity in ("CRITICAL", "HIGH") or (self.cvss_score or 0.0) >= 7.0:
             return True
-        return (any(e.edb_id or e.is_metasploit for e in self.exploits)
+        return (any(e.runnable for e in self.exploits)
                 and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read"))
 
     @property
@@ -275,10 +295,11 @@ class CveFinding:
             s += 1.5
         if self.kev:
             s += 5.0
-        usable = any(e.edb_id or e.is_metasploit for e in self.exploits)
-        if usable or (self.exploits and not EXPLOIT_KIND_WEIGHT):
+        usable = any(e.runnable for e in self.exploits)
+        counted = [e for e in self.exploits if e.scored]
+        if usable or (counted and not EXPLOIT_KIND_WEIGHT):
             s += 4.0
-        elif self.exploits:
+        elif counted:
             s += 2.0                             # a link to a write-up, nothing to run
         # Metasploit ranks a module 'excellent' when it is reliable and cannot
         # crash the service (command injection, not memory corruption). That is
@@ -302,7 +323,7 @@ class CveFinding:
                 and self.impact in ("RCE", "upload", "auth bypass")
                 # proof it is used in practice, not only that code exists:
                 # a Metasploit exploit module, or the KEV list
-                and any(e.edb_id or e.is_metasploit for e in self.exploits)
+                and any(e.runnable for e in self.exploits)
                 and (self.kev or any(e.is_metasploit for e in self.exploits))
                 and not _CONDITION.search(self.description or ""))
 
@@ -332,7 +353,7 @@ class CveFinding:
         # KEV list AND an exploit is on disk or a Metasploit module exists.
         # Without this a known-exploited RCE on a service that hides its
         # version sits below every versioned finding. Revert: delete this if.
-        usable = any(e.edb_id or e.is_metasploit for e in self.exploits)
+        usable = any(e.runnable for e in self.exploits)
         v = self.cvss_vector or ""
         # RANKING CHANGE 2026-12-03 (revertable, measured): a one-ended range
         # matches every older version, so 'likely' plus a stated precondition

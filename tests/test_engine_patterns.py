@@ -288,3 +288,24 @@ def test_web_brute_force_is_on_by_default():
         a = argparse.Namespace(workers=2, no_udp=True, no_fp=flags.get("no_fp", False),
                                no_web_enum=flags.get("no_web_enum", False))
         assert bool(cli._Run(a, Pol(), None, None, None).web_enum) is want
+
+
+def test_vulncheck_kev_and_exploit_links(monkeypatch):
+    from smap.intelligence import vulncheck, cisa
+    from smap.core.models import ExploitRef
+    monkeypatch.setattr(vulncheck, "_INDEX", {"CVE-2023-27163": {"added": "2023-07-01",
+                        "xdb": [["https://github.com/entr0pie/CVE-2023-27163", "initial-access"]]}})
+    monkeypatch.setattr(cisa, "_INDEX", {})
+    monkeypatch.setattr(vulncheck, "MODE", "off")
+    assert not cisa.is_kev("CVE-2023-27163") and vulncheck.exploits("CVE-2023-27163") == []
+    monkeypatch.setattr(vulncheck, "MODE", "kev")
+    assert cisa.is_kev("CVE-2023-27163") and vulncheck.exploits("CVE-2023-27163") == []
+    monkeypatch.setattr(vulncheck, "MODE", "kev+xdb")
+    (e,) = vulncheck.exploits("CVE-2023-27163")
+    assert e.url.startswith("https://github.com/") and e.runnable
+    monkeypatch.setattr(vulncheck, "MODE", "kev")
+    assert not e.runnable                       # a link counts as runnable only in kev+xdb
+    monkeypatch.setattr(vulncheck, "MODE", "links")   # the default: shown, ranking untouched
+    assert not cisa.is_kev("CVE-2023-27163") and vulncheck.exploits("CVE-2023-27163")
+    assert not e.runnable and not e.scored
+    assert ExploitRef(title="x", source="Exploit-DB", edb_id="1").runnable

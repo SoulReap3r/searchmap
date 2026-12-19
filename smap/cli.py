@@ -168,6 +168,11 @@ def cmd_scan(argv: list[str]) -> int:
     # one is still being version-scanned. Other formats are written at the end.
     stream = a.format == "terminal"
     run = _Run(a, policy, result, terminal.make_console(a.no_color) if stream else None, terminal)
+    # VulnCheck KEV (needs VULNCHECK_API_TOKEN): refreshed at most daily, then offline lookups
+    from .intelligence import vulncheck as _vc
+    _vc_line = _vc.ensure(offline=a.offline)
+    if _vc_line:
+        print(f"[i] {_vc_line}", file=sys.stderr)
     result.sources_used = run.planned_sources()
     if a.nxc:
         run.nxc_text = open(a.nxc, errors="replace").read()
@@ -684,6 +689,14 @@ def cmd_update(argv: list[str]) -> int:
         print(f"[+] CISA KEV: {info['count']} entries (catalog {info['version']}, {info['bytes']} bytes)")
     except Exception as ex:
         print(f"[!] KEV update failed: {ex}")
+    from .intelligence import vulncheck
+    if vulncheck.token():
+        print("[*] refreshing VulnCheck KEV ...")
+        try:
+            info = vulncheck.update()
+            print(f"[+] VulnCheck KEV: {info['count']} CVEs, {info['with_exploits']} with exploit links")
+        except Exception as ex:
+            print(f"[!] VulnCheck KEV update failed: {ex}")
     from .intelligence import creds
     print("[*] refreshing default-creds fallback (DefaultCreds cheat-sheet) ...")
     try:

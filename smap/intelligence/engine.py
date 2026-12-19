@@ -134,6 +134,9 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
         for m in msf.by_cve(f.cve_id):
             if not any(e.is_metasploit and e.path == m.path for e in f.exploits):
                 f.exploits.append(m)
+    # exploit repositories VulnCheck links for a known-exploited CVE (offline index)
+    for f in findings:
+        _attach_vulncheck(f)
     # always fold NVD exploit-tagged references in (free, no subprocess)
     for f in findings:
         for r in f.references:
@@ -294,7 +297,17 @@ def _lead_finding(cid: str, component: str, *, offline: bool, evidence: str) -> 
     f.exploits = list(msf.by_cve(cid))
     if exploitdb.available():
         _attach_exploits(f, exploitdb.by_cve(cid))
+    _attach_vulncheck(f)
     return f
+
+
+def _attach_vulncheck(f: CveFinding) -> None:
+    from . import vulncheck
+    have = {e.url for e in f.exploits}
+    for e in vulncheck.exploits(f.cve_id):
+        if e.url not in have:
+            f.exploits.append(e)
+            have.add(e.url)
 
 
 _T_RANGE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)+)\s*(-|<=|<|to)\s*(\d+(?:\.\d+)+)(?![\d.])")
@@ -835,7 +848,7 @@ def _mark_pools(svc: Service) -> None:
     # only the candidates that compete for promotion: unverified, in the
     # default view, with an exploit on disk or a module
     unv = [f for f in svc.findings if f.confidence == Confidence.POSSIBLE and not f.weak and f.headline
-           and not f.is_dos and any(e.edb_id or e.is_metasploit for e in f.exploits)
+           and not f.is_dos and any(e.runnable for e in f.exploits)
            and f.component != "port lead"]          # port leads are sized by their port in _port_leads
     sizes = Counter(f.component for f in unv)
     for f in unv:
@@ -858,7 +871,7 @@ def _mark_backports(svc: Service) -> None:
     for f in svc.findings:
         if f.confidence not in (Confidence.CONFIRMED, Confidence.PROBABLE) or f.source != "NVD":
             continue
-        if any(e.edb_id or e.is_metasploit for e in f.exploits):
+        if any(e.runnable for e in f.exploits):
             continue
         f.backport = distro
 
