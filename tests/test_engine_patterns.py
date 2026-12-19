@@ -36,6 +36,9 @@ def test_x_powered_by_runtime_version_is_an_app():
     ("Index of /", []),
     ("Simple PHP Photo Gallery", [("Simple PHP Photo Gallery", "")]),
     ("Apache Tomcat/7.0.88", [("Apache Tomcat", "7.0.88")]),
+    ("Welcome to TWiki - A Web-based Collaboration Platform", [("TWiki", "")]),   # a tagline is not a product
+    ("Metasploitable2 - Linux", [("Metasploitable2", "")]),                       # nor is the OS
+    ("phpinfo()", []),
 ])
 def test_title_furniture_and_addresses_are_not_products(title, want):
     assert apps.title_candidates(title) == want
@@ -84,6 +87,9 @@ def test_landing_page_readers():
     assert web.redirect_target('location.href="https://elsewhere.example/"') == ""   # never off-site
     assert web.version_near("User Login Version 1.2.22 | (c) 2004-2022 - The Cacti Group", "Cacti") == "1.2.22"
     assert web.version_near("Cacti fixed 3.5 issues", "Cacti") == ""
+    # phpinfo: 'Linux metasploitable 2.6.24 ... PHP Version 5.2.4' is not Linux 5.2.4
+    assert web.version_near("System Linux metasploitable 2.6.24-16-server #1 SMP Thu Apr 10 13:58:00 UTC 2008 "
+                            "i686 Build Date Jan 6 2010 PHP Version 5.2.4", "Linux") == ""
     assert web.powered_by("Powered by request-baskets | Version: 1.2.1") == ("request-baskets", "1.2.1")
     assert web.version_files("/themes/ /CHANGELOG.txt /cron.php /INSTALL.mysql.txt") == ["/CHANGELOG.txt"]
     assert web.version_from_file("\nDrupal 7.54, 2017-02-01\n----") == ("Drupal", "7.54")

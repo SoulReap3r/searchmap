@@ -33,6 +33,8 @@ _STOP = {
     "404", "403", "500", "401", "unauthorized", "bad request", "redirect", "redirecting", "loading",
     "new tab", "my site", "my blog", "my website", "example", "hello world", "status", "api", "docs",
     "login page", "log in page", "sign in page", "user login", "admin login", "index of",
+    # an OS or a diagnostic page named in a title, not an app: 'Metasploitable2 - Linux', 'phpinfo()'
+    "linux", "windows", "ubuntu", "debian", "centos", "unix", "freebsd", "phpinfo", "phpinfo()",
 }
 # page furniture around a product name: 'Login to Cacti', 'Welcome to nginx',
 # 'Cacti Login', 'Elastix - Login page'
@@ -133,6 +135,8 @@ def title_candidates(title: str) -> list[tuple[str, str]]:
             continue
         name, ver = _split_name_version(chunk)
         low = name.lower().strip()
+        if re.match(r"(?i)(?:a|an|the|your|our)\s", name):
+            continue                                   # 'A Web-based Collaboration Platform': a tagline
         if (not low or low in _STOP or (len(name.split()) > 3 and not _product_like(name))
                 or not re.search(r"[A-Za-z]{3}", name)
                 or re.match(r"^[1-5]\d\d\b", low)):         # an HTTP status page: "503 Service Unavailable"

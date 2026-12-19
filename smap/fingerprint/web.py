@@ -162,7 +162,7 @@ def plain_text(html: str) -> str:
 _VER_WORD = re.compile(r"(?i)\b(?:version|ver\.?|v)\s*:?\s*(\d+\.\d+(?:\.\d+){0,2})\b")
 
 
-def version_near(text: str, name: str, window: int = 100) -> str:
+def version_near(text: str, name: str, window: int = 40) -> str:
     """The version printed next to an identified product on its own page:
     'Version 1.2.22 | (c) 2004-2022 - The Cacti Group', 'Powered by
     request-baskets | Version: 1.2.1', 'Webmin 1.580'."""
