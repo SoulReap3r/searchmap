@@ -137,6 +137,15 @@ about 12,000 version signatures). searchmap adds to it where it falls short:
   On the OSCP lab's .155, nmap's "unknown" 9099 said `Server: Mobile Mouse
   Server`, which now leads straight to EDB-51010.
 
+- **Landing-page reads (live).** A port nmap calls "unknown" that answered
+  in HTTP is fingerprinted like any web port; a page that only redirects by
+  script or meta refresh is followed (ServMon's `/` -> NVMS-1000 login); a
+  "Powered by X | Version Y" footer and the version printed beside an
+  identified app are read; changelog or version files nmap's
+  `http-robots.txt` lists are fetched (Drupal's `/CHANGELOG.txt`). A
+  generator tag's bare release line ("Drupal 7") is matched against every NVD
+  range that reaches 7.x, as likely.
+
 What stays unknown: services that give no version before a login (MySQL that
 refuses your address, PostgreSQL's exact minor, Java RMI, custom apps). They
 are left unversioned rather than guessed.
@@ -212,6 +221,30 @@ serialize round-trip, report generation, and the CLI (offline).
   - Impact labels: a path traversal with I:H (it can write) reads `RCE?` (or
     `RCE` when NVD says it executes) instead of `file read`. Impact is display
     and the default-view filter only, never the score.
+
+- **2026-12-20 — blind batches 5 and 6: the corpus had been tuned to fit.**
+  Batch 5 (19 Hack The Box boxes from 0xdf's write-ups) was added and scored
+  before any change: right way in top-3 on 3 of 13, version on 4 of 13,
+  default creds on screen on 5 of 8 (the older batches score 50 of 57). The
+  fixes that followed are general rules, not entries for those boxes (no
+  per-product data was added): X-Powered-By read as the runtime's version;
+  title furniture ("Login to", "Welcome to", an IP, "Index of /") dropped;
+  a reply naming a device with no number names it; a bare release line
+  ("Drupal 7") matched against NVD ranges that reach it, as likely; Exploit-DB
+  titles for an NVD-known app kept when NVD never judged their CVE or they
+  have none, file inclusion/traversal titles counted after RCE; a login prompt
+  that names its account puts it first; and live, an HTTP-speaking "unknown"
+  port is fingerprinted, script/meta redirects followed, footer versions and
+  robots-listed changelogs read. Batch 5 after: top-3 6/13, versions 6/13,
+  creds 6/8 (the live web reads are unit-tested; the corpus cannot feed them).
+  Batches 1-4, header and real-scan boxes did not move except batch 1's
+  Drupal 7 box (found now); saved-scan replays byte-identical.
+  Batch 6 (`tools/corpus_b6.py`, 20 boxes, built by someone who never ran
+  searchmap, scored once after the fixes): top-3 1/15 (0/15 on the code
+  before them), versions 0/15, creds 2/7. Its misses are a different class:
+  the way in is not on any port a service scan reads - a vhost the IP
+  redirects to, a subdomain, a directory robots.txt or a brute force finds, a
+  WordPress plugin. Any change made from batch 6 makes it tuned too.
 
 ## Limitations / honesty
 
