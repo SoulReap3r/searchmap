@@ -266,11 +266,83 @@ def mark_os_family(services: list) -> None:
         text = [f"{s.product} {s.version} {s.extrainfo}" for s in svcs]
         fam = "windows" if any(_WIN_BANNER.search(t) for t in text) else \
               "linux" if any(_LINUX_BANNER.search(t) for t in text) else ""
+        build = _host_build(svcs) if fam == "windows" else 0
         for s in svcs:
             s.os_family = fam
+            s.os_build = build
+
+
+def _host_build(svcs: list) -> int:
+    """The host's Windows build: the SMB service's version after the NTLM
+    answer named it ('10.0.19041'), or a build number in an SMB banner
+    ('Windows 7 Professional 7601 Service Pack 1')."""
+    for s in svcs:
+        m = re.fullmatch(r"\d+\.\d+\.(\d{4,5})", s.version or "")
+        if m and (s.port in (139, 445) or "windows" in (s.product or "").lower()):
+            return int(m.group(1))
+    for s in svcs:
+        m = re.search(r"\b(2600|3790|600[012]|760[01]|9200|9600|1\d{4}|2\d{4})\b", f"{s.product} {s.version}")
+        if m and s.port in (139, 445):
+            return int(m.group(1))
+    return 0
 
 
 MAX_LEAD_CVES = 6
+
+# products that name a transport or an OS service, not the application behind it
+_TRANSPORT = re.compile(r"(?i)zeromq|zmtp|java rmi|rmiregistry|jserv|ajp|httpapi|\brpc\b|msrpc|"
+                        r"terminal service|ms-wbt|microsoft-ds|netbios|windows rpc|tcpwrapped|ssl|upnp|"
+                        # a web server hosts the app; its banner does not name it
+                        # (SmarterMail on 9998 shows only 'Microsoft IIS httpd')
+                        r"\biis\b|apache httpd|nginx|lighttpd|jetty|tomcat|coyote|kestrel|werkzeug|"
+                        r"net/http|http server|web server|httpd\b")
+_STEM_SKIP = {"server", "remote", "code", "execution", "command", "service", "daemon", "httpd", "http", "web",
+              "api", "unauthenticated", "authenticated", "arbitrary", "file", "upload", "exploit", "multi",
+              "the", "and", "for", "with", "via", "rce", "injection", "overflow", "buffer", "mod"}
+
+
+def _stems(text: str) -> set:
+    """Distinctive word stems (first five letters) of a product or module name:
+    'distccd' and 'DistCC Daemon' share 'distc'."""
+    return {w[:5] for w in re.findall(r"[a-z][a-z0-9]{3,}", (text or "").lower()) if w not in _STEM_SKIP}
+
+
+# NVD names each Windows release as its own product; a build belongs to one family
+_WIN_FAMILY = [((2195, 2600, 3790), ("windows_2000", "windows_xp", "windows_server_2003")),
+               ((6000, 6001, 6002), ("windows_vista", "windows_server_2008")),
+               ((7600, 7601), ("windows_7", "windows_server_2008")),
+               ((9200,), ("windows_8", "windows_server_2012", "windows_rt")),
+               ((9600,), ("windows_8.1", "windows_server_2012", "windows_rt_8.1"))]
+
+
+def _windows_products(build: int) -> tuple:
+    for builds, prods in _WIN_FAMILY:
+        if build in builds:
+            return prods
+    if build >= 10240:
+        return ("windows_10", "windows_11", "windows_server_2016", "windows_server_2019", "windows_server_2022",
+                "windows_server_2025", "windows_server_20h2", "windows_server_1", "windows_server_23h2")
+    return ()
+
+
+def _other_windows(cid: str, build: int, *, offline: bool) -> bool:
+    """The CVE's NVD record lists Windows releases, and none is the host's:
+    a lead for another Windows generation."""
+    mine = _windows_products(build)
+    if not mine:
+        return False
+    raw = nvd.fetch_one(cid, offline=offline)
+    if not raw:
+        return False
+    wins = set()
+    for m, _op, _node in nvd.iter_cpe_matches(raw):
+        try:
+            c = CPE.parse(m.get("criteria", ""))
+        except ValueError:
+            continue
+        if m.get("vulnerable") and c.part == "o" and c.vendor == "microsoft" and c.product.startswith("windows"):
+            wins.add(c.product)
+    return bool(wins) and not any(w.startswith(p) for w in wins for p in mine)
 
 
 def _lead_finding(cid: str, component: str, *, offline: bool, evidence: str) -> Optional[CveFinding]:
@@ -538,6 +610,13 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
     wrong = {"windows": "exploit/linux/", "linux": "exploit/windows/"}.get(svc.os_family)
     if wrong:
         mods = [m for m in mods if not m["module"].startswith(wrong)]
+    # nmap NAMED the application: a module for a different product that merely
+    # defaults to the same port is not about it (a Cleo exploit on FreeSWITCH's
+    # 5080). Transports and OS services (ZeroMQ under Salt, Windows RDP/RPC)
+    # name a layer, not the app, so their leads stay.
+    if svc.product and not _TRANSPORT.search(f"{svc.product} {svc.name}"):
+        own = _stems(" ".join([svc.product, svc.extrainfo or ""] + [a["product"] for a in svc.apps]))
+        mods = [m for m in mods if own & _stems(f"{m.get('name', '')} {m['module'].rsplit('/', 1)[-1]}")]
     if not mods:
         return
     # how many exploit modules claim this port: one (Mobile Mouse on 9099) is
@@ -553,6 +632,8 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
             if cid in seen or cid in have or len(seen) >= MAX_LEAD_CVES:
                 continue
             seen.add(cid)
+            if svc.os_build and _other_windows(cid, svc.os_build, offline=offline):
+                continue        # BlueKeep (7 / 2008 R2 and older) on a Windows 10 build
             f = _lead_finding(cid, "port lead", offline=offline, evidence=(
                 f"Metasploit module {m['module']} targets port {svc.port} by default; "
                 f"the product on this port is not identified"))

@@ -444,7 +444,9 @@ if _lab:
 def _services_from_xml(spec):
     """A real scan: nmap's XML through searchmap's own ingest, as --xml does."""
     from smap.discovery import nmap as _nmap
+    from smap.discovery import ntlm
     host = next(h for h in _nmap.ingest(spec["xml"]) if h.ip == spec["ip"])
+    ntlm.apply(host)                                  # the Windows build, as the scan pipeline does
     return host.services
 
 

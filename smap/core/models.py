@@ -445,6 +445,7 @@ class Service:
     creds_tested: list[str] = field(default_factory=list)     # lab-only --creds-test hits
     access: str = ""                                          # access with no login at all (nmap 'bindshell')
     os_family: str = ""                                       # 'windows' / 'linux' from the host's other banners
+    os_build: int = 0                                         # the host's Windows build when a banner or NTLM names it
     # a version inferred from the distro release, never read off the service
     # (smap/intelligence/distro.py). Kept apart from `version` on purpose: it
     # only promotes the CVEs and exploits it fits, it never rules one out.
