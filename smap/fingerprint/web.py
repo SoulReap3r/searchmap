@@ -22,7 +22,9 @@ WEB_PORTS = {80, 443, 8080, 8443, 8000, 8008, 8888, 7001, 9090, 5000, 3000, 8081
 def is_web(svc: Service) -> bool:
     n = svc.name.lower()
     return (svc.port in WEB_PORTS or "http" in n or svc.tunnel == "ssl"
-            or n in ("https-alt", "wsmans", "sun-answerbook")
+            or n in ("https-alt", "wsmans", "sun-answerbook", "daap")
+            # nmap guessed another HTTP-based product (Consul's API reads as 'mt-daapd DAAP')
+            or re.search(r"(?i)\bhttp|\bdaap\b|rest api", svc.product or "")
             # nmap could not name it, but it answered nmap's probes in HTTP
             # (request-baskets on 55555 is 'unknown' with a 302 to /web)
             or (getattr(svc, "reply", "") or "").startswith("HTTP/"))
@@ -269,6 +271,75 @@ def robots_dirs(text: str, limit: int = 3) -> list[str]:
     return out[:limit]
 
 
+# Fixed URLs where an application states its own version with no login.
+# (product, path, structure the answer must show, version regex, only-when)
+# 'only-when' None = probe every web port, accepted only on that structure
+# (a catch-all page answering 200 to everything does not have it); otherwise
+# probe only once a product of that name is already seen on the port.
+ENDPOINTS = [
+    ("Grafana", "/api/health", r'"database"\s*:', r'"version"\s*:\s*"v?(\d+\.\d+[\w.-]*)"', None),
+    ("Prometheus", "/api/v1/status/buildinfo", r'"goVersion"', r'"version"\s*:\s*"v?(\d+\.\d+[\w.-]*)"', None),
+    ("Consul", "/v1/agent/self", r'"Datacenter"', r'"Version"\s*:\s*"v?(\d+\.\d+[\w.-]*)"', None),
+    ("Elasticsearch", "/", r'"cluster_name"', r'"number"\s*:\s*"(\d+\.\d+[\w.-]*)"', None),
+    ("CouchDB", "/", r'"couchdb"\s*:\s*"Welcome"', r'"version"\s*:\s*"(\d+\.\d+[\w.-]*)"', None),
+    ("Kibana", "/api/status", r'"kibana|"name"\s*:\s*"kibana', r'"number"\s*:\s*"(\d+\.\d+[\w.-]*)"', None),
+    ("Jira", "/rest/api/2/serverInfo", r'"serverTitle"', r'"version"\s*:\s*"(\d+\.\d+[\w.-]*)"', None),
+    ("Apache Solr", "/solr/admin/info/system?wt=json", r'"solr-spec-version"',
+     r'"solr-spec-version"\s*:\s*"(\d+\.\d+[\w.-]*)', None),
+    ("Docker", "/version", r'"ApiVersion"', r'"Version"\s*:\s*"(\d+\.\d+[\w.-]*)"', None),
+    ("Kubernetes", "/version", r'"gitVersion"', r'"gitVersion"\s*:\s*"v?(\d+\.\d+[\w.-]*)"', None),
+    ("Gitea", "/api/v1/version", r'^\s*\{\s*"version"', r'"version"\s*:\s*"v?(\d+\.\d+[\w.+-]*)"', "gitea|gogs"),
+    ("SonarQube", "/api/server/version", r'^\s*\d+\.\d+', r'^\s*(\d+\.\d+(?:\.\d+)*)', "sonar"),
+    ("Joomla", "/administrator/manifests/files/joomla.xml", r'<extension', r'<version>(\d+\.\d+[\w.-]*)</version>',
+     "joomla"),
+    ("WordPress", "/feed/", r'wordpress\.org/\?v=', r'wordpress\.org/\?v=(\d+\.\d+[\w.-]*)', "wordpress"),
+    ("phpMyAdmin", "/README", r'phpMyAdmin', r'Version\s+(\d+\.\d+[\w.-]*)', "phpmyadmin"),
+    ("Drupal", "/CHANGELOG.txt", r'Drupal', r'Drupal\s+(\d+\.\d+[\w.-]*)', "drupal"),
+    ("Drupal", "/core/CHANGELOG.txt", r'Drupal', r'Drupal\s+(\d+\.\d+[\w.-]*)', "drupal"),
+]
+
+
+def version_endpoints(svc: Service, get, landing: bytes = b"") -> list[str]:
+    """Ask the fixed version URLs. Returns 'Product x.y (path)' lines."""
+    from . import apps
+    seen = " ".join([svc.product or ""] + [a["product"] for a in svc.apps]).lower()
+    done, out = set(), []
+    for prod, path, shape, ver_rx, only in ENDPOINTS:
+        if only and not re.search(only, seen):
+            continue
+        if prod in done:
+            continue
+        if path == "/" and landing:
+            body = landing
+        else:
+            h, body, code = get(path)
+            if code != 200 or not body:
+                continue
+        text = body[:20000].decode("latin-1", "replace")
+        if not re.search(shape, text, re.I | re.S):
+            continue
+        m = re.search(ver_rx, text, re.I | re.S)
+        if not m:
+            continue
+        ver = m.group(1)
+        own = next((a for a in svc.apps if a["product"].lower() == prod.lower()), None)
+        if prod.lower() in (svc.product or "").lower():
+            # nmap named it without a version ('Grafana http'): the version is the port's own
+            if not svc.version:
+                svc.version = ver
+                svc.notes.append(f"version {ver} from {path}")
+        elif own is not None:
+            own["version"], own["source"] = ver, f"version endpoint {path}"
+        else:
+            apps.add_app(svc, prod, ver, f"version endpoint {path}")
+            # nmap guessed another product for this port: the app's own answer wins
+            if (svc.product or "").lower() not in ("", ) and prod.lower().split()[-1] not in (svc.product or "").lower():
+                svc.notes.append(f"{prod} {ver} answers at {path} (nmap said {svc.product or svc.name})")
+        done.add(prod)
+        out.append(f"{prod} {ver} ({path})")
+    return out
+
+
 def read_page(svc: Service, headers: dict, body: bytes, where: str = "") -> tuple[str, str]:
     """Everything one fetched page says about the app behind it: response
     headers, title, generator tag, login realm, a 'Powered by' footer and the
@@ -429,6 +500,10 @@ def fingerprint(svc: Service) -> None:
             svc.fingerprints.append({k: v for k, v in {"source": "robots.txt dir", "url": base + p,
                                                         "title": t_}.items() if v})
     apps.from_whatweb(svc, f"{'https' if is_tls(svc) else 'http'}://{svc.host_ip}:{svc.port}/", host=vhost)
+    # applications that state their version at a fixed URL (after whatweb, so
+    # an app only whatweb named still gets its version URL asked)
+    for line in version_endpoints(svc, get, body):
+        svc.fingerprints.append({"source": "version endpoint", "line": line})
     # a CMS whose way in is usually a plugin or theme: name the scanner for it
     if any(a["product"].lower() == "wordpress" for a in svc.apps):
         note = (f"WordPress: plugins and themes are the usual way in: wpscan --url {_url(svc)}/ "

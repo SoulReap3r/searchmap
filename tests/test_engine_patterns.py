@@ -309,3 +309,55 @@ def test_vulncheck_kev_and_exploit_links(monkeypatch):
     assert not cisa.is_kev("CVE-2023-27163") and vulncheck.exploits("CVE-2023-27163")
     assert not e.runnable and not e.scored
     assert ExploitRef(title="x", source="Exploit-DB", edb_id="1").runnable
+
+
+def test_port_leads_skip_other_products_on_a_named_port(monkeypatch):
+    from smap.intelligence import engine, msf
+    mods = [{"module": "exploit/multi/http/cleo_rce_cve_2024_55956",
+             "name": "Cleo LexiCom, VLTrader, and Harmony Unauthenticated Remote Code Execution", "cves": ["CVE-X-1"]},
+            {"module": "exploit/unix/misc/distcc_exec", "name": "DistCC Daemon Command Execution", "cves": ["CVE-X-2"]}]
+    monkeypatch.setattr(msf, "by_port", lambda port: mods)
+    made = []
+    monkeypatch.setattr(engine, "_lead_finding", lambda cid, comp, offline, evidence: made.append(cid) or None)
+    engine._port_leads(Service(5080, "tcp", "sip", product="FreeSWITCH mod_sofia", version="1.10.1"), offline=True)
+    assert made == []                                  # neither module is about FreeSWITCH
+    engine._port_leads(Service(3632, "tcp", "distccd", product="distccd", version="v1"), offline=True)
+    assert made == ["CVE-X-2"]                         # 'distccd' and 'DistCC Daemon'
+    made.clear()
+    engine._port_leads(Service(4506, "tcp", "zmtp", product="ZeroMQ ZMTP", version="2.0"), offline=True)
+    assert made == ["CVE-X-1", "CVE-X-2"]              # a transport names no app: leads stay
+
+
+def test_lead_for_another_windows_generation_is_dropped(monkeypatch):
+    from smap.intelligence import engine, nvd
+    bluekeep = {"id": "CVE-2019-0708", "configurations": [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"criteria": "cpe:2.3:o:microsoft:windows_7:-:sp1:*:*:*:*:*:*", "vulnerable": True},
+        {"criteria": "cpe:2.3:o:microsoft:windows_server_2008:r2:sp1:*:*:*:*:*:*", "vulnerable": True}]}]}]}
+    monkeypatch.setattr(nvd, "fetch_one", lambda cid, offline=False: bluekeep)
+    assert engine._other_windows("CVE-2019-0708", 19041, offline=True)        # Windows 10 2004
+    assert not engine._other_windows("CVE-2019-0708", 7601, offline=True)     # Windows 7 SP1
+    svcs = [Service(445, "tcp", "microsoft-ds", product="Microsoft Windows 10 2004-22H2", version="10.0.19041",
+                    host_ip="10.0.0.5"),
+            Service(3389, "tcp", "ms-wbt-server", product="Microsoft Terminal Services", host_ip="10.0.0.5")]
+    engine.mark_os_family(svcs)
+    assert svcs[1].os_build == 19041
+
+
+def test_version_endpoints_need_the_apps_own_answer():
+    s = Service(3000, "tcp", "http", product="Grafana http", host_ip="127.0.0.1")
+    pages = {"/api/health": (200, b'{"commit":"abc","database":"ok","version":"8.3.0"}'),
+             "/api/v1/status/buildinfo": (200, b"<html>catch-all page</html>")}
+    get = lambda p: ({}, pages.get(p, (404, b""))[1], pages.get(p, (404, b""))[0])
+    got = web.version_endpoints(s, get)
+    assert got == ["Grafana 8.3.0 (/api/health)"] and s.version == "8.3.0"
+    # a catch-all that answers 200 with the same page everywhere names nothing
+    s2 = Service(9090, "tcp", "http", product="Golang net/http server", host_ip="127.0.0.1")
+    every = lambda p: ({}, b"<html><title>App</title> version 1.2.3</html>", 200)
+    assert web.version_endpoints(s2, every) == [] and s2.apps == []
+    # Consul's API under nmap's wrong guess: named and versioned from its own answer
+    s3 = Service(8500, "tcp", "daap", product="mt-daapd DAAP", host_ip="127.0.0.1")
+    assert web.is_web(s3)
+    cons = lambda p: ({}, b'{"Config":{"Datacenter":"dc1","Version":"1.9.0"}}', 200) if p == "/v1/agent/self" \
+        else ({}, b"", 404)
+    web.version_endpoints(s3, cons)
+    assert ("Consul", "1.9.0") in {(a["product"], a["version"]) for a in s3.apps}
