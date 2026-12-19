@@ -428,6 +428,25 @@ if "--with-b7" in sys.argv:
     from corpus_b7 import BOXES_B7                               # noqa: E402
     BOXES = BOXES + BOXES_B7
 
+# The user's own lab scans (real nmap XML + the way in from their notes). They
+# live OUTSIDE the repo (OffSec lab content; the repo is pushed): --with-lab
+# reads ~/lab-archive/corpus_lab.py, or --with-lab=PATH.
+_lab = next((a for a in sys.argv if a.startswith("--with-lab")), "")
+if _lab:
+    import importlib.util
+    _path = _lab.split("=", 1)[1] if "=" in _lab else os.path.expanduser("~/lab-archive/corpus_lab.py")
+    _spec = importlib.util.spec_from_file_location("corpus_lab", _path)
+    _mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    BOXES = BOXES + _mod.BOXES_LAB
+
+
+def _services_from_xml(spec):
+    """A real scan: nmap's XML through searchmap's own ingest, as --xml does."""
+    from smap.discovery import nmap as _nmap
+    host = next(h for h in _nmap.ingest(spec["xml"]) if h.ip == spec["ip"])
+    return host.services
+
 
 def hi(f):
     return f.headline
@@ -475,6 +494,13 @@ def main():
         if only and not name.startswith(only):
             continue
         services = []
+        if isinstance(svcs, dict):                    # a lab box: real XML
+            services = _services_from_xml(svcs)
+            for s in services:
+                apps.from_nmap_scripts(s)
+                apps.from_reply(s)
+                apps.from_extrainfo(s)
+            svcs = []
         for d in copy.deepcopy(svcs):
             scripts = d.pop("scripts", {})
             headers = d.pop("headers", {})
@@ -521,13 +547,14 @@ def main():
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "B5", "B6", "B7", "H ", "R "))),
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "B5", "B6", "B7", "H ", "R ", "L "))),
                         ("batch 2 (added after)", lambda n: n.startswith("B2")),
                         ("batch 3 (added after)", lambda n: n.startswith("B3")),
                         ("batch 4 (added after)", lambda n: n.startswith("B4")),
                         ("batch 5 (blind: scored before any change)", lambda n: n.startswith("B5")),
                         ("batch 6 (hold-out: scored once, after the batch 5 fixes)", lambda n: n.startswith("B6")),
                         ("batch 7 (hold-out: scored once, after the batch 6 fixes)", lambda n: n.startswith("B7")),
+                        ("your lab scans (local, real XML)", lambda n: n.startswith("L ")),
                         ("header boxes", lambda n: n.startswith("H ")),
                         ("real scans", lambda n: n.startswith("R "))):
         scored = [r for r in rows if r[1] and pick(r[0])]
