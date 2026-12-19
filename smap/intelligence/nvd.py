@@ -236,6 +236,22 @@ def _resolve_app_exact(name: str, version: str = "", *, offline: bool = False) -
         if c.part == "a" and (c.product in want or f"{c.vendor}_{c.product}" in want
                               or (c.vendor in want and c.product.startswith(c.vendor))):
             return CPE(c.part, c.vendor, c.product, version or "*")
+    # The page names the VENDOR ('All topics | CODOLOGIC' is Codologic's
+    # CodoForum): when the name is a vendor in NVD and one product holds at
+    # least two thirds of that vendor's entries, that product is meant.
+    by_vendor: dict = {}
+    for cname in cached:
+        try:
+            c = CPE.parse(cname)
+        except ValueError:
+            continue
+        if c.part == "a" and c.vendor in want:
+            by_vendor[c.product] = by_vendor.get(c.product, 0) + 1
+    if by_vendor:
+        top, n = max(by_vendor.items(), key=lambda kv: kv[1])
+        if n * 3 >= sum(by_vendor.values()) * 2:
+            v = next(c for c in (CPE.parse(x) for x in cached) if c.product == top)
+            return CPE("a", v.vendor, top, version or "*")
     # NVD's dictionary is incomplete: some products exist only inside CVE
     # records (hp:power_manager). Read the name as '<vendor> <product>' and
     # keep the guess only if NVD has CVEs filed under exactly that pair.

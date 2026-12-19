@@ -154,13 +154,14 @@ about 12,000 version signatures). searchmap adds to it where it falls short:
   the same way (Writeup's `/writeup/`); generator tags and login realms name
   products (`Basic realm=RaspAP`). nmap's safe `ssl-heartbleed` rides the
   version pass.
-- **`--web-enum` (opt-in).** The brute force a tester runs next, bounded and
+- **Web brute force (on by default; `--no-web-enum` skips it).** The brute force a tester runs next, bounded and
   fed back in: ffuf over 5,000 subdomains of any name the port gave away
   (redirect, nmap's title, the TLS certificate) and feroxbuster one level of
   `common.txt`, each time-limited; every hit's page is read like the landing
   page, so an app found at `/twiki` or on `dev.box.htb` gets its CVE, exploit
-  and creds lookup. Minutes per web port, so off by default; a web port whose
-  landing page names nothing says to run it.
+  and creds lookup. It costs a few minutes per web port and runs on every
+  open web port unless `--no-web-enum` (or `--no-fp`) is given; then a web
+  port whose landing page names nothing says to run it.
 
 What stays unknown: services that give no version before a login (MySQL that
 refuses your address, PostgreSQL's exact minor, Java RMI, custom apps). They

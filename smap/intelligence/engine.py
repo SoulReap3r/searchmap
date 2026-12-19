@@ -551,7 +551,9 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
     svc.findings.sort(key=lambda f: f.priority)
 
 
-MAX_APPS = 4
+# Apps looked up per port. The web brute force adds the apps it finds under
+# other paths (TWiki at /twiki on Metasploitable 2 was 5th and went unread at 4).
+MAX_APPS = 8
 
 
 # A runtime named with no version (X-Powered-By: ASP.NET, PHP, Express) sits
@@ -585,6 +587,12 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
                 app["product"] = cpe.product.replace("_", " ")
         else:
             cpe = nvd.resolve_app_cpe(app["product"], offline=offline)
+            # the page named the vendor (CODOLOGIC): look exploits up by the
+            # product NVD files under it (CodoForum)
+            if cpe and cpe.product != cpe.vendor and \
+                    re.sub(r"[\s-]+", "_", app["product"].strip().lower()) == cpe.vendor:
+                app["vendor_name"] = app["product"]
+                app["product"] = cpe.product.replace("_", " ")
         app["known"] = bool(cpe)
         if not cpe:
             # NVD does not know the name, Exploit-DB may (Simple PHP Photo
@@ -757,7 +765,9 @@ def _app_exploit_leads(svc: Service, app: dict, *, offline: bool, judged: frozen
         exs = [e for e in exploitdb.by_query(name.split()[0]) if abbreviates(e.title, name) and keep(e)]
     app["exploits"] = exs[:5]
     have = {f.cve_id for f in svc.findings}
-    exs.sort(key=lambda e: _title_tier(e.title))
+    # a title that begins with the name is about this product ('Voting System
+    # 1.0 - ...'), one that embeds it is about another ('Online Voting System')
+    exs.sort(key=lambda e: (_title_tier(e.title), 0 if e.title.lower().startswith(name.lower()) else 1))
     for e in exs[:3]:
         ids = e.cves or []
         if ids and all(c in judged for c in ids):

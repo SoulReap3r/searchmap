@@ -39,6 +39,8 @@ def test_x_powered_by_runtime_version_is_an_app():
     ("Welcome to TWiki - A Web-based Collaboration Platform", [("TWiki", "")]),   # a tagline is not a product
     ("Metasploitable2 - Linux", [("Metasploitable2", "")]),                       # nor is the OS
     ("phpinfo()", []),
+    ("Voting System using PHP", [("Voting System", "")]),                         # the language is not the name
+    ("Online Hotel Booking in PHP and MySQL", [("Online Hotel Booking", "")]),
 ])
 def test_title_furniture_and_addresses_are_not_products(title, want):
     assert apps.title_candidates(title) == want
@@ -261,3 +263,28 @@ def test_web_enum_parses_tool_output(monkeypatch, tmp_path):
     monkeypatch.setattr(webenum, "_run", fake_run)
     assert webenum.fuzz_vhosts(s, "box.htb") == ["dev.box.htb"]
     assert webenum.brute_dirs(s) == ["/ona"]
+
+
+def test_tagged_version_and_vendor_named_on_the_page(monkeypatch):
+    assert apps.generator_candidate("FlatPress fp-1.2.1") == ("FlatPress", "1.2.1")
+    assert apps._split_name_version("Foo Bar-2") == ("Foo Bar-2", "")      # only known tags: fp-, rel-, v-, build-
+    from smap.intelligence import nvd
+    from smap.core import cache
+    names = ["cpe:2.3:a:codologic:com_freichat:9.4:*:*:*:*:joomla\\!:*:*"] + \
+            [f"cpe:2.3:a:codologic:codoforum:{v}:*:*:*:*:*:*:*" for v in ("4.8.3", "4.9", "5.1")]
+    monkeypatch.setattr(cache, "get", lambda kind, key, ttl, offline=False: names if key == "codologic" else None)
+    got = nvd.resolve_app_cpe("CODOLOGIC", offline=True)
+    assert (got.vendor, got.product) == ("codologic", "codoforum")
+
+
+def test_web_brute_force_is_on_by_default():
+    import argparse
+    from smap import cli
+
+    class Pol:
+        def allows(self, cap):
+            return True
+    for flags, want in (({}, True), ({"no_web_enum": True}, False), ({"no_fp": True}, False)):
+        a = argparse.Namespace(workers=2, no_udp=True, no_fp=flags.get("no_fp", False),
+                               no_web_enum=flags.get("no_web_enum", False))
+        assert bool(cli._Run(a, Pol(), None, None, None).web_enum) is want

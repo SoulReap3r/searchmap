@@ -5,6 +5,7 @@
     searchmap <target> --deep-enum     + credentialed enum suggestions
     searchmap <target> --profile lab   enable lab-only engines
     searchmap <target> --no-udp        skip the default UDP 161 SNMP check
+    searchmap <target> --no-web-enum   skip the default web brute force (ffuf vhosts + feroxbuster)
     searchmap <target> --quick         faster version detection (intensity 5), can miss Java RMI / GlassFish admin
     searchmap --xml scan.xml           ingest an existing nmap -oX
     searchmap <target> -p 80 8000      scan only these ports (target goes before -p)
@@ -114,9 +115,11 @@ def cmd_scan(argv: list[str]) -> int:
     p.add_argument("--cve", action="store_true", help="add nmap vuln/vulners NSE")
     p.add_argument("--deep-enum", action="store_true", help="include credentialed enum steps")
     p.add_argument("--no-fp", action="store_true", help="skip active web fingerprinting")
-    p.add_argument("--web-enum", action="store_true",
-                   help="after the fingerprint, brute-force each web port (ffuf subdomains of any name the port "
-                        "gives away, feroxbuster one level of common.txt) and fingerprint every hit; minutes per port")
+    p.add_argument("--no-web-enum", action="store_true",
+                   help="skip the web brute force that runs by default on every open web port (ffuf subdomains "
+                        "of any name the port gives away, feroxbuster one level of common.txt, each hit "
+                        "fingerprinted); saves a few minutes per web port")
+    p.add_argument("--web-enum", action="store_true", help=argparse.SUPPRESS)   # the default since 2026-12-20
     p.add_argument("--quick", action="store_true",
                    help="version detection at intensity 5: about half the time; on Metasploitable 3 it missed "
                         "Java RMI on 1617 and GlassFish admin on 4848, so not the default")
@@ -293,7 +296,7 @@ class _Run:
         self.svc_pool = ThreadPoolExecutor(max_workers=max(1, a.workers))
         self.snmp = not a.no_udp and policy.allows("snmp_probe")
         self.fp = not a.no_fp and policy.allows("active_fingerprint")
-        self.web_enum = self.fp and getattr(a, "web_enum", False) and policy.allows("web_enum")
+        self.web_enum = self.fp and not getattr(a, "no_web_enum", False) and policy.allows("web_enum")
 
     # -- what the report says it used --------------------------------------
     def _sources(self, snmp: bool, fp: bool) -> list[str]:
@@ -490,7 +493,7 @@ def _analyse_host(h, run: _Run) -> None:
             # the landing page named nothing: say what would look further
             for s_ in webs:
                 if not s_.apps and (s_.fingerprints or s_.scripts.get("http-title")):
-                    hint = ("nothing on the landing page names an app: rerun with --web-enum, or "
+                    hint = ("nothing on the landing page names an app: rerun without --no-web-enum, or "
                             f"feroxbuster -u {web._url(s_)} -w /usr/share/seclists/Discovery/Web-Content/"
                             "raft-medium-directories.txt")
                     if hint not in s_.notes:

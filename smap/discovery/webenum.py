@@ -1,4 +1,4 @@
-"""--web-enum: the bounded brute force a tester runs next, fed back into the
+"""Web brute force (default; --no-web-enum skips it): the bounded brute force a tester runs next, fed back into the
 fingerprint.
 
 A service scan reads what each port answers at "/". On many boxes the app is
@@ -10,8 +10,8 @@ way the landing page is read (title, generator, realm, footer, version), so a
 found app gets its CVE, exploit and creds lookup like any other.
 
 Bounded on purpose: a 5,000-name subdomain list, a 4,700-word directory list,
-one level, a time limit per tool. It is opt-in because it costs minutes per web
-port; the report says when it would help. Directory and vhost brute force is
+one level, a time limit per tool. It runs on every open web port by default
+(the user wants one scan to do everything); --no-web-enum skips it. Directory and vhost brute force is
 the ordinary enumeration the exam allows (gobuster, feroxbuster, ffuf); nothing
 here sends credentials or exploits.
 """

@@ -35,15 +35,25 @@ _STOP = {
     "login page", "log in page", "sign in page", "user login", "admin login", "index of",
     # an OS or a diagnostic page named in a title, not an app: 'Metasploitable2 - Linux', 'phpinfo()'
     "linux", "windows", "ubuntu", "debian", "centos", "unix", "freebsd", "phpinfo", "phpinfo()",
+    # forum and blog page names: 'All topics | CODOLOGIC' matched a phpBB 'All Topics Mod' exploit
+    "all topics", "topics", "forum", "forums", "forum index", "board index", "categories", "latest posts",
+    "recent posts", "latest", "posts", "archives",
 }
 # page furniture around a product name: 'Login to Cacti', 'Welcome to nginx',
 # 'Cacti Login', 'Elastix - Login page'
 _TITLE_LEAD = re.compile(r"(?i)^(?:welcome\s+to|log\s*in\s+to|login\s+to|log\s*into|sign\s*in\s+to|sign\s*into)\s+")
 _TITLE_TAIL = re.compile(r"(?i)\s+(?:log\s*in|login|sign\s*in)(?:\s+page)?$")
+# 'Voting System using PHP', 'Hotel Booking in PHP and MySQL': the language
+# it is written in is not part of the product's name
+_TITLE_TECH = re.compile(r"(?i)\s+(?:using|with|in|on|built\s+with|written\s+in|powered\s+by)\s+"
+                         r"(?:php|mysql|mariadb|python|django|flask|laravel|codeigniter|node(?:\.?js)?|java|"
+                         r"asp\.net|ajax|javascript|jquery|bootstrap|html5?|css3?)"
+                         r"(?:\s*(?:and|&|/|,)\s*[\w.]+)*$")
 # a chunk that is the box's own address or host name, not a product
 _ADDR = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|[a-z0-9-]+(?:\.[a-z0-9-]+)+)$")
 _NO_TITLE = re.compile(r"doesn't have a title|did not follow redirect|requested resource", re.I)
-_VER = re.compile(r"^(.*?)[\s/v]+(\d+(?:\.\d+){0,3}[\w.-]*)$")
+# 'FlatPress fp-1.2.1', 'Foo rel-2.0': a short tag before the number is part of the version
+_VER = re.compile(r"^(.*?)[\s/v]+(?:(?i:fp|rel|release|ver|version|build|r|v)[-_])?(\d+(?:\.\d+){0,3}[\w.-]*)$")
 
 # whatweb plugins that describe the response, not an application
 _WW_GENERIC = {
@@ -131,6 +141,7 @@ def title_candidates(title: str) -> list[tuple[str, str]]:
     # "Dashboard [Jenkins]": Jenkins puts its own name in brackets on every page
     for chunk in re.split(r"\s*[|–—·»:\[\]]\s*|\s+-\s+", title):
         chunk = _TITLE_TAIL.sub("", _TITLE_LEAD.sub("", chunk.strip())).rstrip("!. ")
+        chunk = _TITLE_TECH.sub("", chunk)
         if _ADDR.match(chunk.strip()):
             continue
         name, ver = _split_name_version(chunk)
