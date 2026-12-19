@@ -146,6 +146,22 @@ about 12,000 version signatures). searchmap adds to it where it falls short:
   generator tag's bare release line ("Drupal 7") is matched against every NVD
   range that reaches 7.x, as likely.
 
+- **The site behind a name (live).** Redirects are followed by hand and stay
+  on the box: a redirect to `http://bizness.htb/` is read with that Host
+  header against the same IP, so the real site is fingerprinted with no
+  /etc/hosts entry, and the port notes which line to add and the ffuf command
+  for other sites on the IP. Directories robots.txt lists are opened and read
+  the same way (Writeup's `/writeup/`); generator tags and login realms name
+  products (`Basic realm=RaspAP`). nmap's safe `ssl-heartbleed` rides the
+  version pass.
+- **`--web-enum` (opt-in).** The brute force a tester runs next, bounded and
+  fed back in: ffuf over 5,000 subdomains of any name the port gave away
+  (redirect, nmap's title, the TLS certificate) and feroxbuster one level of
+  `common.txt`, each time-limited; every hit's page is read like the landing
+  page, so an app found at `/twiki` or on `dev.box.htb` gets its CVE, exploit
+  and creds lookup. Minutes per web port, so off by default; a web port whose
+  landing page names nothing says to run it.
+
 What stays unknown: services that give no version before a login (MySQL that
 refuses your address, PostgreSQL's exact minor, Java RMI, custom apps). They
 are left unversioned rather than guessed.
@@ -245,6 +261,18 @@ serialize round-trip, report generation, and the CLI (offline).
   the way in is not on any port a service scan reads - a vhost the IP
   redirects to, a subdomain, a directory robots.txt or a brute force finds, a
   WordPress plugin. Any change made from batch 6 makes it tuned too.
+
+- **2026-12-20 — web discovery, then blind batch 7.** After the batch 6
+  fixes (site behind a redirect, robots.txt directories, generator/realm
+  names, ssl-heartbleed, `--web-enum`), batch 7 (`tools/corpus_b7.py`, 20
+  boxes built by someone who never ran searchmap) was scored once: top-3
+  0/17, versions 3/5, creds 5/6. Where the app shows itself (SuiteCRM,
+  PluXml, CodoForum's page) it is named and its default creds come first;
+  the CVE foothold still ranks low or misses. Most of the 17 keep the
+  vulnerable thing where no unauthenticated, non-brute-force read reaches it
+  (a robots.txt path's page, a vhost from the certificate, an upload handler,
+  a library behind the app). The corpus cannot model `--web-enum` or pages a
+  write-up did not quote, so that stage is measured live, not here.
 
 ## Limitations / honesty
 
