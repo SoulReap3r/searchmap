@@ -442,7 +442,7 @@ def attack_surface(services):
             if (f.confidence == Confidence.NOT_APPLICABLE or not hi(f) or f.is_dos or f.weak
                     or f.client_side or f.backport or f.wrong_os):
                 continue
-            if lead_only and not (f.kev or any(e.edb_id or e.is_metasploit for e in f.exploits)):
+            if lead_only and not (f.kev or any(e.runnable for e in f.exploits)):
                 continue
             out.append((s, f))
     out.sort(key=lambda sf: sf[1].priority)
