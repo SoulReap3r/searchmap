@@ -66,6 +66,7 @@ surface across every host comes last. A saved `--xml` scan prints in scan order.
 | **Exploit-DB** | public exploits / PoCs | local `searchsploit` | local |
 | **VulnCheck KEV** (optional, free token) | exploit repositories for known-exploited CVEs, shown on findings | daily backup download | local index |
 | **nmap NSE** | version-less protocol bugs (MS17-010) | `--cve` | n/a |
+| **Wappalyzer** fingerprints ([enthec/webappanalyzer](https://github.com/enthec/webappanalyzer), GPL-3.0) | web apps, WordPress plugins and their versions from headers, cookies, meta, script paths, HTML | fetched on the first online scan, weekly refresh | local copy (not shipped in this repo) |
 
 Everything is cached under `~/.local/share/searchmap/`. `--offline` serves only
 cached intel. **Privacy:** queries carry only public product ids / CVE ids — the
@@ -288,6 +289,24 @@ serialize round-trip, report generation, and the CLI (offline).
   "links"`) shows its exploit repositories on findings (`poc` in the exploit
   column, the GitHub URL as the command) and leaves the ranking to CISA KEV.
   `SMAP_VULNCHECK=kev` or `kev+xdb` turns the ranking variants back on.
+
+- **2026-12-20 — reading versions the banner leaves out (benched).** A
+  Docker bench (`tools/bench_versions.py`: real apps at pinned versions on
+  127.0.0.1, scanned the way a live run scans) measures each trick before it
+  is kept. Kept: (1) version URLs an app answers at (Grafana /api/health,
+  Prometheus buildinfo, Consul, CouchDB, Gitea, Joomla manifest, Drupal
+  changelog ...), accepted only on their structure; (2) a deliberate 404,
+  whose error page names the server behind a proxy (Tomcat behind nginx);
+  (5) nmap's info scripts on the version pass (redis-info, couchdb-stats,
+  ajp-headers, rsync, NFS, LDAP rootDSE) plus our own memcached version
+  probe, no slower on Metasploitable 2 (189 s either way); (3) the
+  Wappalyzer database, matched in Python against pages already fetched (no
+  extra requests, ~50 ms a page). Servers bench 5/10 -> 11/11 exact
+  versions over 1, 2, 5. Web apps (9, added for 3) 4/9 -> 5/9: the gain is
+  WordPress plugins (Contact Form 7 5.0.3 from its `?ver=`), which nothing
+  else read; the corpus is unchanged by it (write-ups rarely quote raw
+  HTML). Still short of the exact version: Ghost and Drupal (the generator
+  says 3.0 / 8), Roundcube and Nextcloud (named only).
 
 ## Limitations / honesty
 

@@ -149,6 +149,7 @@ def enumerate_port(svc: Service) -> list[str]:
             if not b:
                 continue
             title, _ = web.read_page(svc, h, b, f" on {sub} (vhost fuzz)")
+            web.wappalyze(svc, h, b, url)
             svc.fingerprints.append({k: v for k, v in {"source": "vhost fuzz", "host": sub, "status": c,
                                                         "title": title}.items() if v})
             note = f"another site on this IP: {sub} - add '{svc.host_ip} {sub}' to /etc/hosts"
@@ -160,6 +161,7 @@ def enumerate_port(svc: Service) -> list[str]:
         if c != 200 or not b:
             continue
         title, _ = web.read_page(svc, h, b, f" at {path} (brute force)")
+        web.wappalyze(svc, h, b, url)
         svc.fingerprints.append({k: v for k, v in {"source": "brute force", "url": url, "title": title}.items() if v})
         log.append(f"{path}" + (f" ({title})" if title else ""))
     return log

@@ -173,6 +173,11 @@ def cmd_scan(argv: list[str]) -> int:
     _vc_line = _vc.ensure(offline=a.offline)
     if _vc_line:
         print(f"[i] {_vc_line}", file=sys.stderr)
+    # Wappalyzer fingerprints: fetched on first online run, refreshed weekly
+    from .fingerprint import wappalyzer as _wap
+    _wap_line = _wap.ensure(offline=a.offline)
+    if _wap_line:
+        print(f"[i] {_wap_line}", file=sys.stderr)
     result.sources_used = run.planned_sources()
     if a.nxc:
         run.nxc_text = open(a.nxc, errors="replace").read()
@@ -697,6 +702,13 @@ def cmd_update(argv: list[str]) -> int:
             print(f"[+] VulnCheck KEV: {info['count']} CVEs, {info['with_exploits']} with exploit links")
         except Exception as ex:
             print(f"[!] VulnCheck KEV update failed: {ex}")
+    from .fingerprint import wappalyzer
+    print("[*] refreshing Wappalyzer fingerprints (enthec/webappanalyzer) ...")
+    try:
+        info = wappalyzer.update()
+        print(f"[+] Wappalyzer: {info['kept']} server-side technologies of {info['count']} ({info['bytes']} bytes)")
+    except Exception as ex:
+        print(f"[!] Wappalyzer update failed: {ex}")
     from .intelligence import creds
     print("[*] refreshing default-creds fallback (DefaultCreds cheat-sheet) ...")
     try:

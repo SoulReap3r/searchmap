@@ -10,3 +10,10 @@ def _no_vulncheck(monkeypatch):
     """Tests do not depend on the VulnCheck index a token may have put on disk."""
     from smap.intelligence import vulncheck
     monkeypatch.setattr(vulncheck, "MODE", "off")
+
+
+@pytest.fixture(autouse=True)
+def _no_wappalyzer(monkeypatch):
+    """Nor on the Wappalyzer database a scan may have downloaded."""
+    from smap.fingerprint import wappalyzer
+    monkeypatch.setattr(wappalyzer, "MODE", "off")

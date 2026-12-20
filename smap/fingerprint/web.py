@@ -57,14 +57,22 @@ def _http_get(url: str, host: str = ""):
     req = urllib.request.Request(url, headers=headers)
     try:
         with opener.open(req, timeout=TIMEOUT) as r:
-            return dict(r.headers), r.read(65536), r.status
+            return _headers(r.headers), r.read(65536), r.status
     except urllib.error.HTTPError as e:
         try:
-            return dict(e.headers), (e.read(65536) if hasattr(e, "read") else b""), e.code
+            return _headers(e.headers), (e.read(65536) if hasattr(e, "read") else b""), e.code
         except Exception:
             return {}, b"", getattr(e, "code", 0)
     except Exception:
         return {}, b"", 0
+
+
+def _headers(msg) -> dict:
+    """Response headers as a dict, repeated ones (Set-Cookie) joined, not dropped."""
+    out: dict = {}
+    for k, v in msg.items():
+        out[k] = f"{out[k]}, {v}" if k in out else v
+    return out
 
 
 def _hdr(headers: dict, name: str) -> str:
@@ -518,6 +526,10 @@ def fingerprint(svc: Service) -> None:
     read_page(svc, hdrs, body, f" on {vhost}" if vhost else "")
     if second:
         read_page(svc, second[0], second[1], " (redirect)")
+    # the Wappalyzer database against the same pages (no further requests)
+    wappalyze(svc, hdrs, body, url)
+    if second:
+        wappalyze(svc, second[0], second[1], url)
 
     # robots.txt: changelog/version files give a version, directories are read
     # like pages (Writeup keeps CMS Made Simple under /writeup/)
@@ -542,6 +554,7 @@ def fingerprint(svc: Service) -> None:
         dh, db, dc = get(p)
         if dc == 200 and db:
             t_, _ = read_page(svc, dh, db, f" at {p} (robots.txt)")
+            wappalyze(svc, dh, db, base + p)
             svc.fingerprints.append({k: v for k, v in {"source": "robots.txt dir", "url": base + p,
                                                         "title": t_}.items() if v})
     apps.from_whatweb(svc, f"{'https' if is_tls(svc) else 'http'}://{svc.host_ip}:{svc.port}/", host=vhost)
@@ -558,6 +571,25 @@ def fingerprint(svc: Service) -> None:
                 f"-e ap,at --plugins-detection aggressive")
         if note not in svc.notes:
             svc.notes.append(note)
+
+
+def wappalyze(svc: Service, headers: dict, body: bytes, url: str) -> None:
+    """Technologies the Wappalyzer database names on a page become apps, each
+    carrying the NVD CPE the database gives it."""
+    from . import apps, wappalyzer
+    for t in wappalyzer.detect(headers, body, url):
+        name, ver = t["name"], t["version"]
+        mine = (svc.product or "").lower()
+        if mine and (name.lower() in mine or mine in name.lower()):
+            if ver and not svc.version:
+                svc.version = ver                # the port's own product, now with a version
+            continue
+        apps.add_app(svc, name, ver, "wappalyzer")
+        app = next((a for a in svc.apps if a["product"].lower() == name.lower()), None)
+        if app is not None and t["cpe"] and not app.get("cpe"):
+            app["cpe"] = t["cpe"]
+        svc.fingerprints.append({k: v for k, v in {"source": "wappalyzer", "tech": name,
+                                                    "version": ver}.items() if v})
 
 
 def _domain(host: str) -> str:

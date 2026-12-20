@@ -39,14 +39,43 @@ APPS = [
     # backend's own pages (its error page) say Tomcat
     ("tomcat-proxied", "nginx:1.18-alpine", 80, ["--network", "smapbench",
      "-v", "{proxy_conf}:/etc/nginx/conf.d/default.conf:ro"], "tomcat", "9.0.30"),
+    # web applications (added 2026-12-20 for the fingerprint-database trick;
+    # their results before it are the baseline)
+    ("adminer", "adminer:4.6.2", 8080, [], "adminer", "4.6.2"),
+    ("phpmyadmin", "phpmyadmin/phpmyadmin:4.8.1", 80, ["-e", "PMA_ARBITRARY=1"], "phpmyadmin", "4.8.1"),
+    ("jenkins", "jenkins/jenkins:2.150.3", 8080, [], "jenkins", "2.150.3"),
+    ("ghost", "ghost:3.0.0-alpine", 2368, [], "ghost", "3.0.0"),
+    ("drupal", "drupal:8.5.0-apache", 80, [], "drupal", "8.5.0"),
+    ("mediawiki", "mediawiki:1.31.0", 80, [], "mediawiki", "1.31.0"),
+    ("roundcube", "roundcube/roundcubemail:1.4.1-apache", 80,
+     ["-e", "ROUNDCUBEMAIL_DB_TYPE=sqlite", "-e", "ROUNDCUBEMAIL_DEFAULT_HOST=localhost"], "roundcube", "1.4.1"),
+    ("nextcloud", "nextcloud:18.0.0-apache", 80, [], "nextcloud", "18.0.0"),
+    ("wordpress", "wordpress:5.0.0-apache", 80, ["--network", "smapbench", "-e", "WORDPRESS_DB_HOST=smapbench-backend",
+     "-e", "WORDPRESS_DB_USER=root", "-e", "WORDPRESS_DB_PASSWORD=bench", "-e", "WORDPRESS_DB_NAME=wp"],
+     "wordpress", "5.0"),
 ]
+# more to check on the same app: (product word, version)
+ALSO = {"wordpress": [("contact form 7", "5.0.3")]}
+# run inside the container once it listens (an installed site, a plugin)
+_WP_SETUP = (
+    "sleep 20; curl -s -o /dev/null -d 'weblog_title=Bench&user_name=admin&admin_password=Bench-pass-1&admin_password2=Bench-pass-1"
+    "&pw_weak=1&admin_email=a@example.com&blog_public=0' -H 'Host: 127.0.0.1:{hport}' "
+    "'http://localhost/wp-admin/install.php?step=2' && "
+    "curl -s -o /tmp/cf7.zip https://downloads.wordpress.org/plugin/contact-form-7.5.0.3.zip && "
+    "cd wp-content/plugins && php -r '$z=new ZipArchive;$z->open(\"/tmp/cf7.zip\");$z->extractTo(\".\");' && "
+    "chown -R www-data: contact-form-7 && "
+    "php -r 'require \"/var/www/html/wp-load.php\"; require_once ABSPATH.\"wp-admin/includes/plugin.php\";"
+    " var_dump(activate_plugin(\"contact-form-7/wp-contact-form-7.php\"));'")
+SETUP = {"wordpress": _WP_SETUP}
 PROXY_CONF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench_proxy.conf")
 # the backend serves its own app at '/' (a custom ROOT page), as a real
 # deployment does, so only its error pages show what it is
 BACKENDS = {"tomcat-proxied": ("smapbench-backend", "tomcat:9.0.30-jdk11-openjdk",
                                ["sh", "-c", "mkdir -p webapps/ROOT && echo '<html><head><title>Acme Partner "
                                 "Portal</title></head><body>Welcome</body></html>' > webapps/ROOT/index.html "
-                                "&& catalina.sh run"])}
+                                "&& catalina.sh run"]),
+            "wordpress": ("smapbench-backend", "-e", "MYSQL_ROOT_PASSWORD=bench", "-e", "MYSQL_DATABASE=wp",
+                          "mariadb:10.3", [])}
 BASE_PORT = 18000
 
 
@@ -85,7 +114,7 @@ def bench(app, keep=False):
     if backend:
         docker("network", "create", "smapbench")
         docker("rm", "-f", backend[0])
-        docker("run", "-d", "--name", backend[0], "--network", "smapbench", backend[1], *backend[2])
+        docker("run", "-d", "--name", backend[0], "--network", "smapbench", *backend[1:-1], *backend[-1])
         time.sleep(15)
     r = docker("run", "-d", "--name", cname, "-p", f"127.0.0.1:{hport}:{cport}", *extra, image)
     if r.returncode:
@@ -93,7 +122,12 @@ def bench(app, keep=False):
     try:
         if not wait_port(hport):
             return name, False, False, "never listened"
-        time.sleep(8 if name in ("tomcat", "jetty", "couchdb", "gitea", "grafana") else 2)
+        time.sleep(8 if name in ("tomcat", "jetty", "couchdb", "gitea", "grafana") else
+                   40 if name == "jenkins" else 2)
+        if name in SETUP:
+            r = docker("exec", cname, "sh", "-c", SETUP[name].replace("{hport}", str(hport)))
+            if "bool(true)" not in r.stdout and "NULL" not in r.stdout:
+                return name, False, False, f"setup failed: {(r.stdout + r.stderr).strip()[-120:]}"
         fd, out = tempfile.mkstemp(prefix="smapbench_", suffix=".json")
         os.close(fd)
         subprocess.run([sys.executable, os.path.join(ROOT, "searchmap.py"), "127.0.0.1", "-p", str(hport),
@@ -109,6 +143,10 @@ def bench(app, keep=False):
         if not svcs:
             return name, False, False, "port not in report"
         named, exact, what = found(svcs[0], word, ver)
+        for w2, v2 in ALSO.get(name, []):
+            n2, e2, _ = found(svcs[0], w2, v2)
+            exact = exact and e2
+            what += f"  [{w2} {v2}: {'exact' if e2 else ('named' if n2 else 'missing')}]"
         return name, named, exact, what
     finally:
         if not keep:
@@ -123,7 +161,7 @@ def main():
     apps = [a for a in APPS if not pick or a[0] in pick]
     rows = [bench(a, keep) for a in apps]
     for name, named, exact, what in rows:
-        print(f"{'EXACT' if exact else ('name ' if named else 'MISS ')}  {name:11} want {dict((a[0], a[5]) for a in APPS)[name]:8} got: {what}")
+        print(f"{'EXACT' if exact else ('name ' if named else 'MISS ')}  {name:14} want {dict((a[0], a[5]) for a in APPS)[name]:8} got: {what}")
     print(f"\nproduct named {sum(r[1] for r in rows)}/{len(rows)}   exact version {sum(r[2] for r in rows)}/{len(rows)}")
 
 

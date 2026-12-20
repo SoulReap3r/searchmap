@@ -95,6 +95,9 @@ def run_doctor(argv: list[str]) -> int:
     c.print(f"  intel cache: {st['entries']} entries, {st['bytes']//1024} KiB  [dim]{st['dir']}[/]")
     c.print(f"  CISA KEV feed: " + ("[green]present[/]" if cisa.have_feed()
             else "[yellow]absent[/] [dim](run: searchmap update-db)[/]"))
+    from .fingerprint import wappalyzer
+    c.print(f"  Wappalyzer fingerprints: " + (f"[green]present[/] [dim]{len(wappalyzer._db())} server-side technologies (mode {wappalyzer.MODE})[/]"
+            if wappalyzer.have_feed() else "[yellow]absent[/] [dim](fetched on the first online scan, or run: searchmap update-db)[/]"))
     from .intelligence import creds
     loc = creds.feed_location()
     c.print(f"  default-creds db: " + (f"[green]present[/] [dim]{loc}[/]" if loc

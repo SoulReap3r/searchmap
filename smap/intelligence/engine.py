@@ -679,6 +679,13 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
                 app["version"] = svc.version
             if cpe:
                 app["product"] = cpe.product.replace("_", " ")
+        elif app.get("cpe"):
+            # the fingerprint database named the NVD product itself (Wappalyzer)
+            try:
+                c = CPE.parse(app["cpe"])
+                cpe = CPE(c.part, c.vendor, c.product, "*")
+            except ValueError:
+                cpe = nvd.resolve_app_cpe(app["product"], offline=offline)
         else:
             cpe = nvd.resolve_app_cpe(app["product"], offline=offline)
             # the page named the vendor (CODOLOGIC): look exploits up by the
