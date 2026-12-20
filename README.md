@@ -316,6 +316,47 @@ serialize round-trip, report generation, and the CLI (offline).
   favicon hashes (nuclei's 694) named 4 of 16 bench apps, all already
   named, and never a version.
 
+- **2026-12-21 — NVD's version ranges are judged here, not by its search
+  (measured).** NVD's version-aware query drops records its own data says
+  are in range (PRTG 18.1.37.13946 against `versionEndExcluding 18.2.39`;
+  the Webmin 1.890, Tomcat Ghostcat and Nostromo banners had been "not
+  found" for the same reason, and the committed build had only passed on a
+  stale cache). `discover_cves` now fetches a product's whole CVE list once
+  and `assess()` judges every record; the vendor's short-named sibling
+  product is read too (sonatype:nexus holds CVE-2020-10199,
+  nexus_repository_manager the other 66). A dictionary candidate must be
+  named by the banner (Indy httpd had become a media player), the banner's
+  version goes to the application nmap's extrainfo describes unless the
+  server is known by its whole name, and a Server header naming an
+  application (Nexus/3.21.0-05 on Jetty) is an app with a version. From the
+  batch-5 misses: exploit titles must name the app as a whole word
+  (EGREGIOUSBLUNDER is not Blunder), and a port's leads include the implied
+  product's sibling Metasploit modules with KEV CVEs first (Arctic's 8500
+  lists ColdFusion 8's CVE-2009-2265). Same 104 corpus boxes, online: top-3
+  60 -> 62, #1 49 -> 49, not found 37 -> 30, versions 12 -> 13; batch 1
+  16/16. Costs: Nibbles #1 -> #4 and Beep #6 -> #18 behind KEV Apache and a
+  loose Webmin range, Metasploitable 3 #1 -> #3 behind Jenkins 1.637 (a real
+  way in).
+
+- **2026-12-21 — batch 8 (`tools/corpus_b8.py`, 19 HTB boxes, built blind,
+  scored once).** Each box carries `visible=`, set by the builder from the
+  write-up alone: is the vulnerable product and version in `nmap -sV`
+  (banner), on a page an unauthenticated GET returns (page), only at a path
+  or vhost a wordlist must find (brute), or behind source, a login or a
+  chain (manual)? Scored on the build above: top-3 4/15 (#1 3), versions
+  13/27, creds 3/4, four controls clean. By visibility: **banner 4/6**
+  (Blue, Netmon, Broker #1; Armageddon #2), **page 0/2**, brute 0/4, manual
+  0/3 - so 4/8 of the footholds a scan can see, half of the bar. The four
+  visible misses each name a general gap: Chatterbox's AChat exploit is a
+  remote buffer overflow, which the exploit-title rules do not count as a
+  way in; Shibboleth's IPMI on UDP 623 has only auxiliary (hash-dump)
+  modules, which are not offered as leads; Ambassador's Grafana login sits
+  on a port nmap calls `ppp`, which is never fetched; MetaTwo's
+  BookingPress plugin is only a `/wp-content/plugins/<slug>/` path in the
+  HTML, read for no plugin Wappalyzer lacks. Those are the next round; any
+  fix after this makes batch 8 a tuned set, so the number after them comes
+  from a batch 9.
+
 ## Limitations / honesty
 
 - Confidence is **evidence about applicability, not proof of exploitability** —
