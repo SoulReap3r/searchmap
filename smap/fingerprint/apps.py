@@ -124,6 +124,17 @@ def add_app(svc: Service, product: str, version: str, source: str) -> None:
             if version and not a["version"]:
                 a["version"], a["source"] = version, source
             return
+    # 'Nexus' (Server header) and 'Nexus Repository Manager' (title) are one
+    # program: both are kept, since NVD may file them as different products,
+    # and a version either carries is both of theirs
+    low = product.lower()
+    for a in svc.apps:
+        other = a["product"].lower()
+        if other.startswith(low + " ") or low.startswith(other + " "):
+            if version and not a["version"]:
+                a["version"], a["source"] = version, f"{a['source']} + {source}"
+            elif a["version"] and not version:
+                version, source = a["version"], f"{source} + {a['source']}"
     svc.apps.append({"product": product, "version": version or "", "source": source,
                      "client": product.lower() in _CLIENT_SIDE})
 
@@ -195,9 +206,34 @@ def realm_candidates(text: str) -> list[tuple[str, str]]:
     return title_candidates(realm)
 
 
+# modules and libraries a Server header lists after the server: not applications
+_SERVER_MODULES = {"openssl", "mod_ssl", "mod_perl", "mod_python", "mod_wsgi", "mod_fcgid", "mod_jk", "mod_auth_kerb",
+                   "mod_auth_passthrough", "mod_bwlimited", "mod_antiloris", "mod_dav_svn", "mod_ssl", "frontpage",
+                   "perl", "python", "ruby", "passenger", "phusion_passenger", "dav", "svn", "ubuntu", "debian",
+                   "centos", "fedora", "red_hat", "win32", "win64", "unix", "openbsd", "freebsd"}
+
+
+def from_server_header(svc: Service, value: str, source: str = "Server header") -> None:
+    """A Server header that names an application rather than the server:
+    'Nexus/3.21.0-05 (OSS)' on a Jetty port, 'PRTG/18.1.37.13946' on Indy.
+    Each name/version token is an application with a version - the port's
+    own product (add_app skips it) and the server's modules excepted; a name
+    that begins an app already seen ('Nexus' for 'Nexus Repository Manager'
+    from the title) shares its version with it (add_app)."""
+    for name, ver in _HDR_TOKEN.findall(value or ""):
+        low = name.lower()
+        if low in _HDR_NOT_APPS or low in _SERVER_MODULES or low.startswith("mod_"):
+            continue
+        add_app(svc, name, re.sub(r"-\d+$", "", ver.rstrip(".-")), source)
+
+
 def from_nmap_scripts(svc: Service) -> None:
-    """Free evidence already in the XML: http-title, http-generator and the
-    login realm http-auth reports."""
+    """Free evidence already in the XML: http-title, http-generator, the
+    login realm http-auth reports, and the Server header http-server-header
+    recorded (read for the application it may name)."""
+    srv = svc.scripts.get("http-server-header", "")
+    if srv:
+        from_server_header(svc, srv.splitlines()[0], "nmap http-server-header")
     gen = svc.scripts.get("http-generator", "")
     if gen:
         name, ver = generator_candidate(gen.splitlines()[0])

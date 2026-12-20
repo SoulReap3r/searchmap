@@ -427,6 +427,14 @@ if "--with-b7" in sys.argv:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from corpus_b7 import BOXES_B7                               # noqa: E402
     BOXES = BOXES + BOXES_B7
+# Batch 8: hold-out built after the version tricks (Wappalyzer, OSV, version
+# URLs, error pages); each box carries visible= (banner/page/brute/manual),
+# set blind by its builder, so the summary can say how the tool does on
+# the footholds a scan can see versus those it cannot.
+if "--with-b8" in sys.argv:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from corpus_b8 import BOXES_B8                               # noqa: E402
+    BOXES = BOXES + BOXES_B8
 
 # The user's own lab scans (real nmap XML + the way in from their notes). They
 # live OUTSIDE the repo (OffSec lab content; the repo is pushed): --with-lab
@@ -537,11 +545,11 @@ def main():
         why = ""
         if f is not None:
             why = f"{f.confidence.word_for(f.weak)}, {f.impact}, kev={'y' if f.kev else 'n'}, exp={len(f.exploits)}"
-        rows.append((name, expect, r_on, r_off, n, why, top, top_off))
+        rows.append((name, expect, r_on, r_off, n, why, top, top_off, check.get("visible", "")))
         print(f".", end="", flush=True, file=sys.stderr)
     print(file=sys.stderr)
     print(f"{'box':48} {'expected':16} {'rank':>9} {'rules off':>9} {'of':>4}  detail")
-    for name, expect, r_on, r_off, n, why, top, top_off in rows:
+    for name, expect, r_on, r_off, n, why, top, top_off, _vis in rows:
         exp = (expect or ["(none)"])[0]
         print(f"{name:48} {exp:16} {str(r_on) if expect else '-':>9} {str(r_off) if expect else '-':>9} {n:>4}  {why}")
         if show_tops or not expect:
@@ -549,13 +557,14 @@ def main():
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "B5", "B6", "B7", "H ", "R ", "L "))),
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "B5", "B6", "B7", "B8", "H ", "R ", "L "))),
                         ("batch 2 (added after)", lambda n: n.startswith("B2")),
                         ("batch 3 (added after)", lambda n: n.startswith("B3")),
                         ("batch 4 (added after)", lambda n: n.startswith("B4")),
                         ("batch 5 (blind: scored before any change)", lambda n: n.startswith("B5")),
                         ("batch 6 (hold-out: scored once, after the batch 5 fixes)", lambda n: n.startswith("B6")),
                         ("batch 7 (hold-out: scored once, after the batch 6 fixes)", lambda n: n.startswith("B7")),
+                        ("batch 8 (hold-out: scored once, after the version tricks)", lambda n: n.startswith("B8")),
                         ("your lab scans (local, real XML)", lambda n: n.startswith("L ")),
                         ("header boxes", lambda n: n.startswith("H ")),
                         ("real scans", lambda n: n.startswith("R "))):
@@ -568,6 +577,27 @@ def main():
         nf = sum(1 for r in scored if r[2] == "not found")
         print(f"\n{label}: #1 {top1}/{len(scored)}   top 3 {top3}/{len(scored)}   not found {nf}   "
               f"(top 3 with the measured rules off: {top3_off}/{len(scored)})")
+
+    # by how visible the foothold is (visible= set blind by the batch builder):
+    # a scan tool is judged on what a scan can see; the rest says how often
+    # the way in was never reachable from here
+    tagged = [r for r in rows if r[1] and r[8]]
+    if tagged:
+        print("\nby foothold visibility (builder's blind tag):")
+        for cls, meaning in (("banner", "product and version in nmap -sV itself"),
+                             ("page", "named on /, robots.txt, the redirect target or a robots path"),
+                             ("brute", "only at a path or vhost a wordlist has to find"),
+                             ("manual", "needs source, a login, a chain or custom code")):
+            part = [r for r in tagged if r[8] == cls]
+            if not part:
+                continue
+            top3 = sum(1 for r in part if isinstance(r[2], int) and r[2] <= 3)
+            top1 = sum(1 for r in part if r[2] == 1)
+            print(f"  {cls:7} {top3}/{len(part)} in top 3 (#1 {top1})   - {meaning}")
+        seen = [r for r in tagged if r[8] in ("banner", "page")]
+        if seen:
+            print(f"  scan-visible (banner + page): {sum(1 for r in seen if isinstance(r[2], int) and r[2] <= 3)}"
+                  f"/{len(seen)} in top 3")
 
     if checks_out:
         print("\nversion and default-creds checks (port: expected -> what searchmap ended with)")

@@ -142,6 +142,8 @@ def resolve_candidates(product: str, version: str = "", *, offline: bool = False
             continue
         best = None
         for c in cands:
+            if not _named_by(c, query):
+                continue
             ptoks = set(c.product.replace("_", " ").replace("-", " ").split())
             ov = len(set(query.split()) & ptoks)
             best = ov if best is None else best
@@ -154,6 +156,38 @@ def resolve_candidates(product: str, version: str = "", *, offline: bool = False
         if out:
             break
     return out
+
+
+def exact_match(product: str, *, offline: bool = False) -> bool:
+    """The banner's product is known under that whole name: an alias, or a
+    dictionary product whose words are all among the banner's ('Apache
+    James' -> apache:james). Not one that merely shares a word: 'Indy httpd'
+    (nmap's name for the Delphi library under PRTG) -> linuxfoundation:
+    indy-node is Hyperledger. Used to decide whose version the banner's is."""
+    if alias_lookup(product):
+        return True
+    q = normalize_product(product)
+    words = set(q.split())
+    for c in _dictionary_candidates(q, offline=offline):
+        ptoks = set(c.product.replace("_", " ").replace("-", " ").split())
+        if ptoks and ptoks <= words | {c.vendor}:
+            return True
+    return False
+
+
+def _named_by(c: CPE, query: str) -> bool:
+    """A banner names a product by its name: the CPE product's first word
+    must be a word of the query, or share a stem with one ('distccd' names
+    distcc, 'HP Power Manager' names hp:power_manager). The dictionary's
+    keyword search also returns products that merely CONTAIN a word: 'Indy
+    httpd' (the library under PRTG) came back as hmtalk:daview_indy, a media
+    player, which then took the banner's version from PRTG."""
+    words = set(query.split())
+    head = c.product.replace("-", "_").split("_")[0]
+    if not head:
+        return False
+    return head in words or any(len(head) >= 4 and (w.startswith(head) or head.startswith(w)) and len(w) >= 4
+                                for w in words)
 
 
 def resolve_described(text: str, *, offline: bool = False) -> Optional[CPE]:

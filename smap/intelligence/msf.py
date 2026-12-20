@@ -12,6 +12,7 @@ readable reference for a manual exploit.
 from __future__ import annotations
 import json
 import os
+import re
 from functools import lru_cache
 
 from ..core.models import ExploitRef
@@ -78,6 +79,81 @@ def by_port(port: int) -> list[dict]:
     if not mods or len(mods) > CROWDED:
         return []
     return sorted(mods, key=lambda m: (not m["module"].startswith("exploit"), m["module"]))
+
+
+def _words(module: str) -> list[str]:
+    """The words of a module's file name, in order: the framework names a
+    module product first ('coldfusion_fckeditor', 'manageengine_desktop_
+    central_upload'). Five letters or more, not a number."""
+    base = (module or "").rsplit("/", 1)[-1]
+    return [w for w in base.lower().split("_") if len(w) >= 5 and not w.isdigit()]
+
+
+@lru_cache(maxsize=1)
+def _exploits(index: str = INDEX) -> list[dict]:
+    """Every exploit module, with the words of its file name."""
+    try:
+        data = json.load(open(index, encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for mod in data.values():
+        if mod.get("type") != "exploit":
+            continue
+        full = mod.get("fullname", "")
+        out.append({"module": full, "name": mod.get("name", ""),
+                    "cves": [r.upper() for r in (mod.get("references") or [])
+                             if isinstance(r, str) and r.upper().startswith("CVE-")],
+                    "words": frozenset(_words(full))})
+    return out
+
+
+@lru_cache(maxsize=1)
+def _word_count() -> dict:
+    count: dict[str, int] = {}
+    for m in _exploits():
+        for w in m["words"]:
+            count[w] = count.get(w, 0) + 1
+    return count
+
+
+# A file-name word this many exploit modules carry names a vendor ('adobe',
+# 'microsoft', 'apache') or a verb ('upload', 'exec'), not one product
+# ('coldfusion', 'consul', 'manageengine'). Measured on the index, 2026-12-20.
+RARE = 30
+
+
+def siblings(mods: list[dict]) -> list[dict]:
+    """The modules that default to a port name the product the port is for:
+    a file-name word two or more of them share, that leads at least one of
+    those names, and that few modules in the whole framework carry, is that
+    product ('coldfusion' on 8500: coldfusion_ckeditor_file_upload and
+    adobe_coldfusion_rce_cve_2023_26360 default there, ColdFusion 8's
+    FCKeditor upload defaults to 80). The framework's other exploit modules
+    named for that word are leads for the port too; each carries 'implied':
+    the word, so the evidence can say why it is here."""
+    shared: dict[str, int] = {}
+    leads: set[str] = set()
+    for m in mods:
+        if not m["module"].startswith("exploit/"):
+            continue
+        words = _words(m["module"])
+        if words:
+            leads.add(words[0])
+        for w in set(words):
+            shared[w] = shared.get(w, 0) + 1
+    words = sorted(w for w, n in shared.items() if n >= 2 and w in leads and _word_count().get(w, 0) <= RARE)
+    if not words:
+        return []
+    have = {m["module"] for m in mods}
+    out = []
+    for m in _exploits():
+        if m["module"] in have or not m["cves"]:
+            continue
+        hit = next((w for w in words if w in m["words"]), None)
+        if hit:
+            out.append({"module": m["module"], "name": m["name"], "cves": m["cves"], "implied": hit})
+    return sorted(out, key=lambda m: m["module"])
 
 
 def available() -> bool:

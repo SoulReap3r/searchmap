@@ -424,3 +424,137 @@ def test_page_titles_of_a_known_app_are_pages():
     for t in ("Remote API [Jenkins]", "Log [Jenkins]", "About Jenkins 1.637"):
         web.read_page(s, {}, f"<title>{t}</title>".encode(), " at /x (brute force)")
     assert [(a["product"], a["version"]) for a in s.apps] == [("Jenkins", "1.637")]
+
+
+def test_exploit_title_must_name_the_product_as_a_word():
+    from smap.intelligence.engine import names_product as n
+    # Blunder's generator said 'Blunder'; Fortinet's EGREGIOUSBLUNDER is not about it
+    assert not n("Fortigate Firewalls - 'EGREGIOUSBLUNDER' Remote Code Execution (RCE)", "Blunder")
+    assert not n("OpenVms 8.3 Finger Service - Stack Buffer Overflow", "NVMS-1000")
+    assert n("TVT NVMS 1000 - Directory Traversal", "NVMS-1000")
+    assert n("NVMS 1000 - Directory Traversal", "NVMS-1000")
+    # words the exploit joins or splits still count
+    assert n("HFS (HTTP File Server) 2.3.x - Remote Command Execution", "HttpFileServer httpd")
+    assert n("DistCC Daemon - Command Execution (Metasploit)", "distccd")
+    assert n("Apache Tomcat 7.0.4 - 'sort' / 'orderBy' Cross-Site Scripting", "Apache httpd")   # other_product decides
+    assert n("Tomcat7 Manager - Deploy", "Tomcat")                                      # a digit may touch
+    # a runtime's name inside another product's is not the runtime
+    assert not n("phpMyAdmin 4.8.1 - Remote Code Execution", "PHP")
+    assert n("PHP 5.2.4 - 'hash_update_file()' Freed Resource Usage", "PHP")
+
+
+def test_port_leads_include_the_implied_products_other_modules(monkeypatch):
+    from smap.intelligence import msf
+    own = [{"module": "exploit/multi/http/coldfusion_ckeditor_file_upload", "name": "Adobe ColdFusion CKEditor upload",
+            "cves": ["CVE-2018-15961"]},
+           {"module": "exploit/multi/http/adobe_coldfusion_rce_cve_2023_26360", "name": "Adobe ColdFusion RCE",
+            "cves": ["CVE-2023-26360"]},
+           {"module": "exploit/multi/misc/consul_rexec_exec", "name": "Hashicorp Consul Remote Command Execution",
+            "cves": []}]
+    index = own + [
+        {"module": "exploit/windows/http/coldfusion_fckeditor", "name": "ColdFusion 8.0.1 FCKeditor upload",
+         "cves": ["CVE-2009-2265"]},
+        {"module": "exploit/windows/http/adobe_flash_x", "name": "Adobe Flash Player thing", "cves": ["CVE-2015-1"]},
+        {"module": "exploit/multi/http/remote_thing", "name": "Some Remote Code Execution", "cves": ["CVE-2015-2"]},
+    ]
+    for m in index:
+        m["words"] = frozenset(msf._words(m["module"]))
+    monkeypatch.setattr(msf, "_exploits", lambda: index)
+    # 'coldfusion' is in two of the port's module names and leads one of them;
+    # 'adobe' leads a name but is in one only; 'consul' is in one; 'remote'
+    # is common across the framework
+    monkeypatch.setattr(msf, "_word_count", lambda: {"coldfusion": 4, "adobe": 59, "remote": 473, "consul": 2,
+                                                       "ckeditor": 2, "upload": 80, "thing": 2})
+    sib = msf.siblings(own)
+    assert [(m["module"], m["implied"]) for m in sib] == [("exploit/windows/http/coldfusion_fckeditor", "coldfusion")]
+    # nothing shared: nothing added
+    assert msf.siblings(own[:1]) == []
+
+
+def test_banner_resolves_only_to_products_it_names(monkeypatch):
+    from smap.intelligence import nvd
+    from smap.core.cpe import CPE
+    table = {"indy httpd": [], "indy": [CPE("a", "hmtalk", "daview_indy", "*")],
+             "distccd": [CPE("a", "distcc", "distcc", "*")],
+             "hp power manager": [CPE("a", "hp", "power_manager", "*")],
+             "apache james": [CPE("a", "apache", "james", "*"), CPE("a", "apache", "james_server", "*")]}
+    monkeypatch.setattr(nvd, "_dictionary_candidates", lambda q, offline=False: table.get(q, []))
+    monkeypatch.setattr(nvd, "alias_lookup", lambda p: None)
+    # a product that merely contains the banner's word is another product
+    assert nvd.resolve_candidates("Indy httpd", "18.1.37", offline=True) == []
+    assert [c.product for c in nvd.resolve_candidates("distccd", offline=True)] == ["distcc"]
+    assert [c.product for c in nvd.resolve_candidates("HP Power Manager", offline=True)] == ["power_manager"]
+    assert [c.product for c in nvd.resolve_candidates("Apache James", offline=True)] == ["james", "james_server"]
+
+
+def test_described_app_takes_the_banner_version_from_a_word_matched_server(monkeypatch):
+    """nmap: 'Indy httpd 18.1.37.13946 (Paessler PRTG bandwidth monitor)'. NVD's
+    dictionary now has indy-node (Hyperledger) for 'indy': the version is
+    PRTG's, and the server's word-matched CVEs go."""
+    from smap.intelligence import engine, nvd
+    from smap.core.cpe import CPE
+    from smap.core.models import CveFinding
+    from smap.fingerprint import apps
+    s = Service(80, "tcp", "http", product="Indy httpd", version="18.1.37.13946",
+                extrainfo="Paessler PRTG bandwidth monitor", host_ip="10.9.9.9")
+    apps.from_extrainfo(s)
+    s.findings = [CveFinding("CVE-2020-11090", confidence=Confidence.POSSIBLE)]      # indy-node's
+    monkeypatch.setattr(nvd, "resolve_described", lambda t, offline=False: CPE("a", "paessler", "prtg_network_monitor", "*"))
+    monkeypatch.setattr(nvd, "exact_match", lambda p, offline=False: False)
+    asked = {}
+    monkeypatch.setattr(engine, "discover_cves", lambda p, v, **kw: (asked.update({p: v}), ([], None))[1])
+    monkeypatch.setattr(engine.exploitdb, "available", lambda: False)
+    engine._enrich_apps(s, offline=True, include_not_applicable=False)
+    assert asked == {"prtg network monitor": "18.1.37.13946"}
+    assert s.findings == [] and s.apps[0]["version"] == "18.1.37.13946"
+    assert any("18.1.37.13946 is that application's version" in n for n in s.notes)
+    # a server known by its whole name keeps its findings and its version
+    s2 = Service(8080, "tcp", "http", product="Apache Tomcat", version="9.0.30", extrainfo="Some App", host_ip="10.9.9.9")
+    apps.from_extrainfo(s2)
+    s2.findings = [CveFinding("CVE-2020-1938", confidence=Confidence.CONFIRMED)]
+    monkeypatch.setattr(nvd, "exact_match", lambda p, offline=False: True)
+    engine._enrich_apps(s2, offline=True, include_not_applicable=False)
+    assert len(s2.findings) == 1 and s2.apps[0]["version"] == ""
+
+
+def test_server_header_names_the_application_on_the_port():
+    # nmap: Jetty on 8081, Server: Nexus/3.21.0-05 (OSS), title Nexus Repository Manager
+    s = Service(8081, "tcp", "http", product="Jetty", version="9.4.18.v20190429", host_ip="10.9.9.9")
+    s.scripts = {"http-server-header": "Nexus/3.21.0-05 (OSS)", "http-title": "Nexus Repository Manager"}
+    apps.from_nmap_scripts(s)
+    # both names are kept (NVD may file them apart); the version is shared
+    assert [(a["product"], a["version"]) for a in s.apps] == [("Nexus", "3.21.0"), ("Nexus Repository Manager", "3.21.0")]
+    s2 = Service(8081, "tcp", "http", product="Jetty", host_ip="10.9.9.9")
+    s2.apps.append({"product": "Nexus Repository Manager", "version": "", "source": "nmap http-title", "client": False})
+    apps.from_server_header(s2, "Nexus/3.21.0-05 (OSS)")
+    assert [(a["product"], a["version"]) for a in s2.apps] == [("Nexus Repository Manager", "3.21.0"), ("Nexus", "3.21.0")]
+    # the server's own name and its modules are not applications
+    s3 = Service(80, "tcp", "http", product="Apache httpd", version="2.4.25", host_ip="10.9.9.9")
+    apps.from_server_header(s3, "Apache/2.4.25 (Debian) OpenSSL/1.0.2u mod_perl/2.0.9 PHP/7.2.1")
+    assert [(a["product"], a["version"]) for a in s3.apps] == [("PHP", "7.2.1")]
+
+
+def test_short_and_long_product_names_are_one_program(monkeypatch):
+    """NVD files Nexus under sonatype:nexus (CVE-2020-10199) and
+    sonatype:nexus_repository_manager (the rest): a product resolved to the
+    long name reads the short one too, judged under its own name."""
+    from smap.intelligence import engine, nvd
+    from smap.core.cpe import CPE
+    lists = {
+        "cpe:2.3:a:sonatype:nexus_repository_manager:*:*:*:*:*:*:*:*": [
+            {"id": "CVE-2026-5189", "descriptions": [{"lang": "en", "value": "hard-coded credentials"}],
+             "configurations": [{"nodes": [{"operator": "OR", "cpeMatch": [
+                 {"vulnerable": True, "criteria": "cpe:2.3:a:sonatype:nexus_repository_manager:*:*:*:*:*:*:*:*",
+                  "versionEndExcluding": "3.70.0"}]}]}]}],
+        "cpe:2.3:a:sonatype:nexus:*:*:*:*:*:*:*:*": [
+            {"id": "CVE-2020-10199", "descriptions": [{"lang": "en", "value": "EL injection"}],
+             "configurations": [{"nodes": [{"operator": "OR", "cpeMatch": [
+                 {"vulnerable": True, "criteria": "cpe:2.3:a:sonatype:nexus:*:*:*:*:*:*:*:*",
+                  "versionEndExcluding": "3.21.2"}]}]}]}],
+    }
+    monkeypatch.setattr(nvd, "fetch_cves", lambda cpe, offline=False, **kw: lists.get(cpe.to_string(), []))
+    monkeypatch.setattr(engine.exploitdb, "available", lambda: False)
+    found, _ = engine.discover_cves("Nexus Repository Manager", "3.21.0", offline=True,
+                                    resolved=CPE("a", "sonatype", "nexus_repository_manager", "*"))
+    got = {f.cve_id: f.confidence for f in found}
+    assert got["CVE-2020-10199"] == Confidence.PROBABLE and got["CVE-2026-5189"] == Confidence.PROBABLE

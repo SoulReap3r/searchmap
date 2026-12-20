@@ -39,57 +39,44 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
     # label so findings say "detected build 14710, not comparable" not "unknown"
     build_label = version.strip() if (version and not match_version) else ""
 
-    # A bare release line ('Drupal 7' from a generator tag): NVD's exact match
-    # for '7' misses every range written as 7.0 - 7.58 (Drupalgeddon2). Fetch
-    # the product's whole list and let assess() keep what touches the 7.x line.
-    line = match_version if re.fullmatch(r"\d{1,2}", match_version) else ""
-    fetch = cpe.with_version("*") if line else cpe
-    raw = nvd.fetch_cves(fetch, offline=offline)
+    # NVD's version-aware search is not trusted to filter: its comparator
+    # misses records assess() finds in range (PRTG 18.1.37.13946 against
+    # 'versionEndExcluding 18.2.39'; a bare 'Drupal 7' against 7.0 - 7.58;
+    # 6.6.1 against a CVE pinned to the line '6.6'). Fetch the product's
+    # whole list, once per product (cached, shared by every version seen),
+    # and judge each record here.
+    from ..core.cpe import CPE as _CPE
+    raw = nvd.fetch_cves(cpe.with_version("*"), offline=offline)
     # The same product under ANY vendor: NVD accepts a wildcard vendor in the
     # match string, which covers vendor renames without a table of them. Only
     # for a distinctive product name - 'server' or 'manager' under every
     # vendor would be other people's software.
     any_vendor = len(cpe.product) >= 5 and cpe.product not in _GENERIC_PRODUCT_NAMES
     if any_vendor:
-        from ..core.cpe import CPE as _CPE
         ids = {c.get("id") for c in raw}
-        raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, fetch.version), offline=offline)
+        raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, "*"), offline=offline)
                      if c.get("id") not in ids]
     # a vendor rename (zohocorp:manageengine_X was manageengine:X): the old
     # name still holds older CVEs (CVE-2014-5301, ServiceDesk Plus)
     old_name = cpe.renamed()
     if old_name:
         ids = {c.get("id") for c in raw}
-        raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*") if (line or not match_version) else old_name,
-                                               offline=offline) if c.get("id") not in ids]
-        if match_version and not line:
-            ids = {c.get("id") for c in raw}
-            raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*"), offline=offline)
-                         if c.get("id") not in ids]
-    # NVD's version match is exact: a CVE pinned to the release line "6.6"
-    # is not returned for 6.6.1. Ask again for the line and merge.
-    parts = match_version.split(".")
-    extra = []
-    if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
-        extra.append(".".join(parts[:2]))                      # the release line
-    m = re.fullmatch(r"(\d+(?:\.\d+)+)[a-z]\d?", match_version)
-    if m:
-        extra.append(m.group(1))                               # 1.3.3c -> 1.3.3 (+ update c)
-    if match_version and re.search(r"\.\d+$", match_version):
-        extra.append(match_version + ".0")                     # 10.3.6.0 -> 10.3.6.0.0
-    if re.search(r"(\.0)+$", match_version) and match_version.count(".") >= 2:
-        extra.append(re.sub(r"(\.0)+$", "", match_version))    # 11.2.0.2.0 -> 11.2.0.2
-    for v in dict.fromkeys(extra):
-        seen_ids = {c.get("id") for c in raw}
-        raw = raw + [c for c in nvd.fetch_cves(cpe.with_version(v), offline=offline)
-                     if c.get("id") not in seen_ids]
-        if any_vendor:
-            seen_ids = {c.get("id") for c in raw}
-            raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, v), offline=offline)
-                         if c.get("id") not in seen_ids]
+        raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*"), offline=offline)
+                     if c.get("id") not in ids]
+    pairs: list[tuple[dict, CPE]] = [(c, cpe) for c in raw]
+    # NVD files one program under its short and its long name (sonatype:nexus
+    # holds CVE-2020-10199, sonatype:nexus_repository_manager the other 66;
+    # apache:james and james_server): the vendor's product named by the long
+    # name's first word is read too, each record judged under its own name
+    head = cpe.product.split("_")[0]
+    if "_" in cpe.product and cpe.vendor != "*" and len(head) >= 4 and head not in _GENERIC_PRODUCT_NAMES:
+        short = _CPE(cpe.part, cpe.vendor, head, cpe.version)
+        ids = {c.get("id") for c in raw}
+        pairs += [(c, short) for c in nvd.fetch_cves(short.with_version("*"), offline=offline)
+                  if c.get("id") not in ids]
     findings: list[CveFinding] = []
-    for cve in raw:
-        f = assess(cve, cpe, build_label=build_label, any_vendor=any_vendor)
+    for cve, judge in pairs:
+        f = assess(cve, judge, build_label=build_label, any_vendor=any_vendor)
         if f is None:
             continue
         if f.confidence == Confidence.NOT_APPLICABLE and not include_not_applicable:
@@ -495,16 +482,34 @@ def other_product(title: str, product: str) -> bool:
     return bool(re.match(r"^[a-z][a-z0-9_']*$", nxt))  # another product's name
 
 
+def _word_at(title: str, head: str) -> bool:
+    """head (lowercase, alphanumeric) is in the title as whole words: spaces
+    and punctuation inside it are ignored, so 'HTTP File Server' holds
+    'httpfileserver' and 'TVT NVMS 1000' holds 'nvms', but the letters either
+    side must not continue a word: 'EGREGIOUSBLUNDER' does not hold 'blunder',
+    'OpenVms' not 'nvms', 'phpMyAdmin' not 'php'. Digits may touch ('Tomcat7')."""
+    low = (title or "").lower()
+    pos = [i for i, c in enumerate(low) if c.isalnum()]
+    flat = "".join(low[i] for i in pos)
+    at = flat.find(head)
+    while at != -1:
+        a, b = pos[at], pos[at + len(head) - 1]
+        if (a == 0 or not low[a - 1].isalpha()) and (b + 1 >= len(low) or not low[b + 1].isalpha()):
+            return True
+        at = flat.find(head, at + 1)
+    return False
+
+
 def names_product(title: str, product: str) -> bool:
     """The title names this product at all: 'OpenSMTPD 2.0.0' also returned
     OpenCart, OpenSLP 2.0.0 and Openads. The product's first word, or its
-    stem without a daemon 'd' (distccd -> 'DistCC Daemon'), must appear."""
+    stem without a daemon 'd' (distccd -> 'DistCC Daemon'), must appear as
+    a word of its own (see _word_at)."""
     ptoks = re.findall(r"[a-z0-9]+", (product or "").lower())
     if not ptoks:
         return True
-    t = re.sub(r"[^a-z0-9]+", "", (title or "").lower())
     head = ptoks[0]
-    return head in t or (len(head) > 4 and head.endswith("d") and head[:-1] in t)
+    return _word_at(title, head) or (len(head) > 4 and head.endswith("d") and _word_at(title, head[:-1]))
 
 
 def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
@@ -622,26 +627,37 @@ def _port_leads(svc: Service, *, offline: bool) -> None:
     # how many exploit modules claim this port: one (Mobile Mouse on 9099) is
     # a sharp lead, five unrelated products on 9999 are a guess
     n_exploits = len({m["module"] for m in mods if m["module"].startswith("exploit/") and m["cves"]})
+    # the product the port's modules share has other modules that default to
+    # a different port: ColdFusion 8's traversal and FCKeditor upload (80)
+    # join the 8500 leads, after the port's own (msf.siblings)
+    mods = mods + msf.siblings(mods)
     svc.port_leads = mods
     have = {f.cve_id for f in svc.findings}
+    cands: list[tuple[str, dict]] = []
     seen: set[str] = set()
     for m in mods:
         if not m["module"].startswith("exploit/"):
             continue        # a scanner or login module (winrm_login, CVE-1999-0502) is not an exploit
         for cid in m["cves"]:
-            if cid in seen or cid in have or len(seen) >= MAX_LEAD_CVES:
-                continue
-            seen.add(cid)
-            if svc.os_build and _other_windows(cid, svc.os_build, offline=offline):
-                continue        # BlueKeep (7 / 2008 R2 and older) on a Windows 10 build
-            f = _lead_finding(cid, "port lead", offline=offline, evidence=(
-                f"Metasploit module {m['module']} targets port {svc.port} by default; "
-                f"the product on this port is not identified"))
-            if not f:
-                continue
-            _settle_with_version(svc, f, offline=offline)
-            f.pool = n_exploits * 10 if n_exploits > 1 else 1     # see models.LEAD_POOL_MAX
-            svc.findings.append(f)
+            if cid not in seen and cid not in have:
+                seen.add(cid)
+                cands.append((cid, m))
+    # within the cap, a CVE on CISA's exploited list before one that is not;
+    # otherwise the port's own modules first, in index order
+    cands.sort(key=lambda c: 0 if cisa.is_kev(c[0]) else 1)
+    for cid, m in cands[:MAX_LEAD_CVES]:
+        if svc.os_build and _other_windows(cid, svc.os_build, offline=offline):
+            continue        # BlueKeep (7 / 2008 R2 and older) on a Windows 10 build
+        route = (f"Metasploit module {m['module']} is for {m['implied']}, which the modules defaulting to "
+                 f"port {svc.port} share" if m.get("implied") else
+                 f"Metasploit module {m['module']} targets port {svc.port} by default")
+        f = _lead_finding(cid, "port lead", offline=offline,
+                          evidence=f"{route}; the product on this port is not identified")
+        if not f:
+            continue
+        _settle_with_version(svc, f, offline=offline)
+        f.pool = n_exploits * 10 if n_exploits > 1 else 1     # see models.LEAD_POOL_MAX
+        svc.findings.append(f)
     svc.findings.sort(key=lambda f: f.priority)
 
 
@@ -675,8 +691,20 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
             # version is this application's when the banner product itself
             # led nowhere (an embedded server such as Indy)
             cpe = nvd.resolve_described(app["product"], offline=offline)
-            if cpe and not app["version"] and not svc.findings:
+            if cpe and not app["version"] and svc.version and \
+                    (not svc.findings or not nvd.exact_match(svc.product, offline=offline)):
+                # the banner's version is the described application's: the
+                # server product led nowhere, or NVD knows it only by a word
+                # ('Indy httpd' -> Hyperledger indy-node, not the library)
                 app["version"] = svc.version
+                if svc.findings:
+                    own = [f for f in svc.findings if not f.component]
+                    svc.findings = [f for f in svc.findings if f.component]
+                    svc.resolved_cpe = ""
+                    svc.notes.append(f"{svc.product} is the server {cpe.product.replace('_', ' ')} embeds "
+                                     f"(nmap's extrainfo); {svc.version} is that application's version, and "
+                                     f"{len(own)} CVE(s) NVD files under another product sharing the server's "
+                                     f"name are dropped")
             if cpe:
                 app["product"] = cpe.product.replace("_", " ")
         elif app.get("cpe"):

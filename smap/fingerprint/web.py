@@ -413,6 +413,7 @@ def read_page(svc: Service, headers: dict, body: bytes, where: str = "") -> tupl
     m = re.search(r"<title[^>]*>([^<]{1,160})</title>", text, re.I)
     title = m.group(1).strip() if m else ""
     apps.from_headers(svc, headers)
+    apps.from_server_header(svc, _hdr(headers, "Server"))
     # a page of an app already named on this port ('Remote API [Jenkins]',
     # 'About Jenkins 1.637'): the rest of the title is the page, not an app
     known = next((k for k in [a["product"] for a in svc.apps if not a.get("client")] + [svc.product or ""]
