@@ -373,3 +373,15 @@ def test_error_page_names_the_server_behind_a_proxy():
     # the front server's own signature adds nothing new
     s2 = Service(80, "tcp", "http", product="nginx", version="1.18.0", host_ip="127.0.0.1")
     assert web.error_page(s2, lambda p: ({}, b"<center>nginx/1.18.0</center>", 404)) == []
+
+
+def test_info_script_versions():
+    from smap.discovery import nmap
+    s = Service(6379, "tcp", "redis", product="Redis key-value store")
+    s.scripts = {"redis-info": "\n  Version: 5.0.9\n  Operating System: Linux 5.10 x86_64\n  Architecture: 64 bits"}
+    nmap.script_version(s)
+    assert s.version == "5.0.9"
+    s2 = Service(3306, "tcp", "mysql", product="MySQL", version="5.7.30")
+    s2.scripts = {"mysql-info": "\n  Version: 9.9.9"}
+    nmap.script_version(s2)
+    assert s2.version == "5.7.30"                      # -sV's own version is never overwritten

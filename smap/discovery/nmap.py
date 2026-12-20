@@ -99,7 +99,12 @@ VERSION_SCRIPTS = ["rpcinfo", "rdp-ntlm-info", "http-ntlm-info", "ms-sql-ntlm-in
                    os.path.join(NSE_DIR, "smap-irc-version.nse"),
                    # a safe, single-handshake test on TLS ports: Heartbleed is a
                    # library bug no banner shows (Valentine's Apache 2.2.22)
-                   "ssl-heartbleed"]
+                   "ssl-heartbleed",
+                   # safe info scripts that ask a service for its own version
+                   # or contents where -sV stops short (trick 5, 2026-12-20)
+                   "redis-info", "memcached-info", "couchdb-stats", "ajp-headers",
+                   "rsync-list-modules", "nfs-showmount", "ldap-rootdse",
+                   os.path.join(NSE_DIR, "smap-memcached-version.nse")]
 
 
 def version_scripts(cve: bool = False) -> list[str]:
@@ -282,6 +287,32 @@ def run_two_phase(targets: Iterable[str], xml_out: str, *, cve: bool = False, to
     return xml_out
 
 
+# nmap info scripts that ask the service its own version ('Version: 5.0.9'
+# from Redis INFO): read when -sV named the product but not the version
+_SCRIPT_VERSION = {
+    "redis-info": r"^\s*Version:\s*(\d+\.\d+[\w.-]*)",
+    "memcached-info": r"^\s*Version:\s*(\d+\.\d+[\w.-]*)",
+    "mongodb-info": r"\bversion\s*=\s*(\d+\.\d+[\w.-]*)",
+    "cassandra-info": r"Release version:\s*(\d+\.\d+[\w.-]*)",
+    "couchdb-stats": r"Version:\s*(\d+\.\d+[\w.-]*)",
+    "mysql-info": r"^\s*Version:\s*(\d+\.\d+[\w.-]*)",
+    "amqp-info": r"^\s*version:\s*(\d+\.\d+[\w.-]*)",
+    "docker-version": r"^\s*Version:\s*(\d+\.\d+[\w.-]*)",
+    "epmd-info": r"(\d+\.\d+[\w.-]*)",
+}
+
+
+def script_version(svc) -> None:
+    if svc.version:
+        return
+    for sid, rx in _SCRIPT_VERSION.items():
+        m = re.search(rx, svc.scripts.get(sid, ""), re.M | re.I)
+        if m:
+            svc.version = m.group(1)
+            svc.notes.append(f"version {svc.version} from nmap {sid} (-sV named no version)")
+            return
+
+
 def _xml_complete(path: str) -> bool:
     """nmap writes the closing </nmaprun> only when the scan ran to the end;
     a killed or timed-out scan leaves the file cut short."""
@@ -448,6 +479,7 @@ def ingest(path: str) -> list[Host]:
                     svc.scripts[scr.get("id")] = (scr.get("output", "") or "").strip()
             if cves:
                 svc.notes.append("nmap NSE flagged: " + ", ".join(sorted(cves)))
+            script_version(svc)
             host.services.append(svc)
         # Host scripts (smb-vuln-*, smb-os-discovery) hang off the host, not a
         # port. Give them to the service they tested so they are read like

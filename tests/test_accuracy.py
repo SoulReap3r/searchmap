@@ -175,7 +175,7 @@ def test_version_scripts_exist_and_ride_every_version_pass():
     names = args[1].split(",")
     assert "rpcinfo" in names and "rdp-ntlm-info" in names
     ours = [n for n in names if n.endswith(".nse")]
-    assert len(ours) == 3 and all(os.path.isfile(n) for n in ours)
+    assert len(ours) == 4 and all(os.path.isfile(n) for n in ours)   # irc, smb, winrm, memcached
     assert nmap.version_scripts(cve=True)[1].startswith("vuln,vulners,")
 
 
