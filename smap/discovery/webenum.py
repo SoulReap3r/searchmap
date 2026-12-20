@@ -109,7 +109,7 @@ def brute_dirs(svc: Service, host: str = "") -> list[str]:
     fd, out = tempfile.mkstemp(prefix="smap_ferox_", suffix=".json")
     os.close(fd)
     try:
-        cmd = ["feroxbuster", "-u", f"{web._url(svc)}/", "-w", DIRS, "-d", "1", "-t", "40", "-T", "5", "-k",
+        cmd = ["feroxbuster", "-u", f"{web._url(svc)}/", "-w", DIRS, "-d", "1", "-t", "40", "-T", "5", "-k", "--no-state",
                "--silent", "--json", "-o", out, "--time-limit", DIR_SECONDS, "--dont-extract-links",
                "-s", "200", "301", "302", "401"]
         if host:
@@ -164,4 +164,5 @@ def enumerate_port(svc: Service) -> list[str]:
         web.wappalyze(svc, h, b, url)
         svc.fingerprints.append({k: v for k, v in {"source": "brute force", "url": url, "title": title}.items() if v})
         log.append(f"{path}" + (f" ({title})" if title else ""))
+    web.wordpress_note(svc)
     return log

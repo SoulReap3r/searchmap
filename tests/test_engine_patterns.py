@@ -395,3 +395,32 @@ def test_random_keys_are_not_apps():
     for real in ("phpMyAdmin", "Notepad++", "WordPress", "Contact Form 7", "Win32 OpenSSH"):
         apps.add_app(s, real, "", "header")
     assert [a["product"] for a in s.apps] == ["phpMyAdmin", "Notepad++", "WordPress", "Contact Form 7", "Win32 OpenSSH"]
+
+
+def test_version_before_name_is_not_another_products():
+    # WAMP's home page: MySQL's version, then a link to phpMyAdmin
+    page = "MySQL Version : 5.5.20 Tools phpinfo() phpmyadmin Your Projects"
+    assert web.version_near(page, "phpmyadmin") == ""
+    # the real page: the 40-character window starts at 'Version', past 'MySQL'
+    real = ("Apache Version : 2.2.21 PHP Version : 5.3.10 MySQL Version : 5.5.20 &nbsp; Tools phpinfo() "
+            "phpmyadmin Your Projects")
+    assert web.version_near(real, "phpMyAdmin") == ""
+    assert web.version_near("User Login Version 1.2.22 | (c) 2004-2022 - The Cacti Group", "Cacti") == "1.2.22"
+
+
+def test_wordpress_note_points_where_wordpress_is():
+    s = Service(host_ip="10.0.0.1", port=8585, proto="tcp", name="http", product="Apache httpd")
+    s.apps.append({"product": "WordPress", "version": "", "source": "whatweb", "client": False})
+    web.wordpress_note(s)
+    s.apps[0]["source"] = "generator tag at /wordpress (brute force)"
+    web.wordpress_note(s)
+    wp = [n for n in s.notes if n.startswith("WordPress")]
+    assert len(wp) == 1 and "--url http://10.0.0.1:8585/wordpress/ " in wp[0]
+
+
+def test_page_titles_of_a_known_app_are_pages():
+    s = Service(host_ip="10.0.0.1", port=8484, proto="tcp", name="http", product="Jetty")
+    s.apps.append({"product": "Jenkins", "version": "", "source": "signature", "client": False})
+    for t in ("Remote API [Jenkins]", "Log [Jenkins]", "About Jenkins 1.637"):
+        web.read_page(s, {}, f"<title>{t}</title>".encode(), " at /x (brute force)")
+    assert [(a["product"], a["version"]) for a in s.apps] == [("Jenkins", "1.637")]

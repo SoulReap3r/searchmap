@@ -64,6 +64,8 @@ _WW_GENERIC = {
     "via-proxy", "allow", "www-authenticate", "access-control-allow-methods", "meta-refresh-redirect",
     "object", "probably", "md5", "footer-hash", "header-hash", "tag-hash", "content-language",
     "x-content-type-options", "x-permitted-cross-domain-policies", "html", "prototype", "lightbox",
+    # a <link rel="search"> for the browser, not the OpenSearch database
+    "opensearch",
 }
 # Files the BROWSER downloads and runs. Their CVEs are browser-side (XSS in a
 # page that passes attacker input to the library); they are not flaws in the

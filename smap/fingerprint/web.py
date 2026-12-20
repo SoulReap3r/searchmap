@@ -184,7 +184,16 @@ def version_near(text: str, name: str, window: int = 40) -> str:
         d = re.match(r"\s*v?(\d+\.\d+(?:\.\d+){0,2})\b", after)
         if d:
             return d.group(1)
-        near = _VER_WORD.search(after) or _VER_WORD.search(text[lo:m.start()])
+        near = _VER_WORD.search(after)
+        if not near:
+            # before the name: 'Version 1.2.22 | ... The Cacti Group', but not
+            # another product's ('MySQL Version : 5.5.20' then a phpmyadmin link)
+            before = list(_VER_WORD.finditer(text[lo:m.start()]))
+            if before:
+                prev = re.findall(r"[\w.+-]+", text[max(0, lo - 30):lo + before[-1].start()])
+                if not (prev and re.fullmatch(r"[A-Z]{2,}\w*|\w*[a-z][A-Z]\w*", prev[-1])
+                        and prev[-1].lower() != name.lower()):
+                    near = before[-1]
         if near:
             return near.group(1)
     return ""
@@ -404,8 +413,19 @@ def read_page(svc: Service, headers: dict, body: bytes, where: str = "") -> tupl
     m = re.search(r"<title[^>]*>([^<]{1,160})</title>", text, re.I)
     title = m.group(1).strip() if m else ""
     apps.from_headers(svc, headers)
-    for n, v in apps.title_candidates(title):
-        apps.add_app(svc, n, v, f"page title{where}")
+    # a page of an app already named on this port ('Remote API [Jenkins]',
+    # 'About Jenkins 1.637'): the rest of the title is the page, not an app
+    known = next((k for k in [a["product"] for a in svc.apps if not a.get("client")] + [svc.product or ""]
+                  if len(k) >= 4 and re.search(rf"(?i)\b{re.escape(k)}\b", title)), "")
+    if known:
+        v = version_near(title, known)
+        if v:
+            apps.add_app(svc, known, v, f"page title{where}")
+            if known == svc.product and not svc.version:
+                svc.version = v
+    else:
+        for n, v in apps.title_candidates(title):
+            apps.add_app(svc, n, v, f"page title{where}")
     g = generator(text)
     if g:
         n, v = apps.generator_candidate(g)
@@ -565,12 +585,20 @@ def fingerprint(svc: Service) -> None:
     # an app only whatweb named still gets its version URL asked)
     for line in version_endpoints(svc, get, body):
         svc.fingerprints.append({"source": "version endpoint", "line": line})
-    # a CMS whose way in is usually a plugin or theme: name the scanner for it
-    if any(a["product"].lower() == "wordpress" for a in svc.apps):
-        note = (f"WordPress: plugins and themes are the usual way in: wpscan --url {_url(svc)}/ "
-                f"-e ap,at --plugins-detection aggressive")
-        if note not in svc.notes:
-            svc.notes.append(note)
+    wordpress_note(svc)
+
+
+def wordpress_note(svc: Service) -> None:
+    """A CMS whose way in is usually a plugin or theme: name the scanner for
+    it, pointed at where WordPress was found (/wordpress, not the server root)."""
+    wp = next((a for a in svc.apps if a["product"].lower() == "wordpress"), None)
+    if wp is None:
+        return
+    m = re.search(r" at (/[^\s()]*)", wp.get("source", ""))
+    path = m.group(1).rstrip("/") if m else ""
+    svc.notes = [n for n in svc.notes if not n.startswith("WordPress: plugins and themes")]
+    svc.notes.append(f"WordPress: plugins and themes are the usual way in: wpscan --url {_url(svc)}{path}/ "
+                     f"-e ap,at --plugins-detection aggressive")
 
 
 def wappalyze(svc: Service, headers: dict, body: bytes, url: str) -> None:
