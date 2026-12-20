@@ -385,3 +385,13 @@ def test_info_script_versions():
     s2.scripts = {"mysql-info": "\n  Version: 9.9.9"}
     nmap.script_version(s2)
     assert s2.version == "5.7.30"                      # -sV's own version is never overwritten
+
+
+def test_random_keys_are_not_apps():
+    from smap.fingerprint import apps
+    s = Service(host_ip="10.0.0.1", port=8080, proto="tcp", name="http", product="Jetty")
+    for junk in ("lAFOs+zzsl 8tnJObDNsgZ2fziQIz9", "8tnJObDNsgZ2fziQIz9"):
+        apps.add_app(s, junk, "", "header")
+    for real in ("phpMyAdmin", "Notepad++", "WordPress", "Contact Form 7", "Win32 OpenSSH"):
+        apps.add_app(s, real, "", "header")
+    assert [a["product"] for a in s.apps] == ["phpMyAdmin", "Notepad++", "WordPress", "Contact Form 7", "Win32 OpenSSH"]

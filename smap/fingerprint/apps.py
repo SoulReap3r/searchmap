@@ -98,9 +98,19 @@ def names_only_the_server(svc: Service, product: str) -> bool:
     return bool(words) and words <= own
 
 
+def _random_token(name: str) -> bool:
+    """A key or session id read as a name ('lAFOs+zzsl 8tnJObDNsgZ2fziQIz9',
+    Jenkins' instance identity): base64 punctuation inside a word, or a long
+    word of mixed case and digits."""
+    if re.search(r"[A-Za-z0-9][+=][A-Za-z0-9]", name):
+        return True
+    return any(sum(c.isdigit() for c in w) >= 2 and sum(c.isupper() for c in w) >= 2
+               and sum(c.islower() for c in w) >= 2 for w in re.findall(r"[A-Za-z0-9]{14,}", name))
+
+
 def add_app(svc: Service, product: str, version: str, source: str) -> None:
     product = (product or "").strip()
-    if not product or len(product) < 3 or product.lower() in _STOP:
+    if not product or len(product) < 3 or product.lower() in _STOP or _random_token(product):
         return
     mine = (svc.product or "").lower()
     if product.lower() in mine or (mine and mine in product.lower()):
