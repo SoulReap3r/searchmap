@@ -186,6 +186,33 @@ serialize round-trip, report generation, and the CLI (offline).
   `correlation/applicability.py` and `reporting/terminal.py`; revert by
   restoring the four-tier `priority` table and dropping the `weak` field.
 
+- **2026-12-20 — four corpus misses, fixed by the pattern behind each.**
+  Measured on `tools/eval_corpus.py` (offline, same cache, before/after):
+  batch 4 went from top-3 8/14 and not-found 6 to top-3 10/14 and not-found 2;
+  nothing else moved except two impact labels (below).
+  - *OpenSMTPD "2.0.0"* (Bratarina): a mail server's `2.0.0` is the SMTP
+    status code in its replies, not a version; it is dropped
+    (`engine.drop_status_code_version`), so the 6.6-pinned CVE-2020-7247 is no
+    longer ruled out. #1.
+  - *"Sendmail with clamav-milter"* (ClamAV): an Exploit-DB title for the
+    product **with** an add-on the banner cannot show is kept as a lead that
+    names the add-on and how to check for it (`engine._addon_title_leads`). #1.
+  - *"Simple PHP Photo Gallery"* (Snookums): a four- or five-word Title Case
+    page title is a product name; Exploit-DB's one-word spelling
+    (`SimplePHPGal`) is matched as an in-order abbreviation; multi-word names
+    must be named whole (no more WordPress/Joomla look-alikes); "remote file
+    inclusion" reads as RCE. #4.
+  - *ManageEngine* (Helpdesk): NVD files older ServiceDesk Plus CVEs under the
+    pre-rename `manageengine:servicedesk_plus`, now looked up too
+    (`core/cpe.VENDOR_RENAMES`); other products count against ours only in the
+    same NVD configuration; a description range ("v5 to v9.0") lifts a
+    version-less NVD match to likely when it holds the version. Found from the
+    page title (#19 of 20 with no version, #5 with 7.6.0); the banner-only box
+    stays unknowable without the live web fingerprint.
+  - Impact labels: a path traversal with I:H (it can write) reads `RCE?` (or
+    `RCE` when NVD says it executes) instead of `file read`. Impact is display
+    and the default-view filter only, never the score.
+
 ## Limitations / honesty
 
 - Confidence is **evidence about applicability, not proof of exploitability** —

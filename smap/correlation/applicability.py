@@ -34,6 +34,41 @@ _BUILD_FIXED = [
 ]
 
 
+_DESC_RANGE = [
+    re.compile(r"v?(\d+(?:\.\d+)*)\s*(?:to|through|thru|-)\s*v?(\d+(?:\.\d+)*)", re.I),
+    re.compile(r"(?:before|prior to|earlier than|below)\s+v?(\d+(?:\.\d+)+)", re.I),
+    re.compile(r"v?(\d+(?:\.\d+)+)\s+and\s+(?:earlier|before|prior|below)", re.I),
+]
+
+
+def desc_range_holds(desc: str, product: str, version: str) -> str:
+    """The version range a CVE description gives right after the product's
+    name, if it holds *version*: ('ServiceDesk Plus MSP v5 to v9.0 v9030',
+    'manageengine_servicedesk_plus', '7.6.0') -> 'ServiceDesk Plus MSP v5 to
+    v9.0'. '' when there is none or it does not hold the version."""
+    loose = {"server", "plus", "http", "httpd", "daemon", "service", "enterprise", "edition", "suite", "web"}
+    words = sorted({w for w in re.split(r"[_\s]+", (product or "").lower()) if len(w) >= 4 and w not in loose},
+                   key=len, reverse=True)
+    key = next((w for w in words if re.search(re.escape(w), desc or "", re.I)), "")
+    if not key:
+        return ""
+    for m in re.finditer(re.escape(key), desc, re.I):
+        tail = desc[m.start():m.start() + len(key) + 40]
+        try:
+            r = _DESC_RANGE[0].search(tail, len(key))
+            if r and compare(r.group(1), version) <= 0 <= compare(r.group(2), version):
+                return tail[:r.end()].strip()
+            r = _DESC_RANGE[1].search(tail, len(key))
+            if r and compare(version, r.group(1)) < 0:
+                return tail[:r.end()].strip()
+            r = _DESC_RANGE[2].search(tail, len(key))
+            if r and compare(version, r.group(1)) <= 0:
+                return tail[:r.end()].strip()
+        except InvalidVersion:
+            continue
+    return ""
+
+
 def build_verdict(build: str, desc: str):
     """Does the CVE *description text* say our build is affected? This is what a
     Google search does, and it beats NVD's structured range when that range is
@@ -161,6 +196,14 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "", any_vendor: bool
     our: list[tuple[dict, CPE, str]] = []
     other_products: set[tuple[str, str]] = set()
     multi_condition = False
+    # Which configuration each node sits in. Another product only argues that
+    # ours is a side condition when it is in the SAME configuration; separate
+    # configurations are separate products with the same bug (CVE-2014-5301
+    # lists ServiceDesk Plus, AssetExplorer, SupportCenter, IT360 that way).
+    cfg_of = {id(node): i for i, cfg in enumerate(cve_raw.get("configurations", []))
+              for node in cfg.get("nodes", [])}
+    ours_in: set = set()
+    others_in: list[tuple[int, tuple[str, str]]] = []
 
     for m, op, node in nvd.iter_cpe_matches(cve_raw):
         try:
@@ -172,17 +215,19 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "", any_vendor: bool
         # NVD files one product under several vendors over time (icecast:
         # icecast / xiph:icecast, webmin / gentoo:webmin, three for nginx).
         # A distinctive product name is the same software whoever the vendor.
-        if crit.same_product(detected) or (any_vendor and crit.part == detected.part
-                                           and crit.product == detected.product):
+        if crit.same_product(detected) or crit.same_renamed(detected) or \
+                (any_vendor and crit.part == detected.part and crit.product == detected.product):
             _learn_build_convention(crit)                   # RANKING CHANGE 2026-11-29
             our.append((m, crit, op))
+            ours_in.add(cfg_of.get(id(node)))
             if op == "AND" or len(node.get("cpeMatch", [])) > 1:
                 multi_condition = True
         else:
-            other_products.add((crit.vendor, crit.product))
+            others_in.append((cfg_of.get(id(node)), (crit.vendor, crit.product)))
 
     if not our:
         return None
+    other_products = {prod for cfg, prod in others_in if cfg in ours_in}
 
     best_conf = Confidence.NOT_APPLICABLE
     evidence: list[str] = []
@@ -263,6 +308,17 @@ def assess(cve_raw: dict, detected: CPE, build_label: str = "", any_vendor: bool
         elif verdict == "fixed":
             best_conf = Confidence.NOT_APPLICABLE
             evidence = [f"NVD description: build {build_label} is the fixed version — not affected"]
+
+    # NVD's record names our product with no version at all ('-', no bounds),
+    # but its own description states a range ('ServiceDesk Plus MSP v5 to
+    # v9.0'): when that range holds the detected version, one source says yes.
+    # Only ever raises a weak match; it never rules one out.
+    if version and best_conf == Confidence.POSSIBLE and best_weak == "no version bound in NVD":
+        said = desc_range_holds(desc, detected.product, version)
+        if said:
+            best_conf, best_weak = Confidence.PROBABLE, ""
+            evidence = [f"NVD's description says '{said}', which holds {version} "
+                        f"(its structured record gives no version)"]
 
     f = CveFinding(cve_id=cve_raw.get("id", ""))
     f.description = desc

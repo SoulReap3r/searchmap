@@ -15,6 +15,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 ANY = "*"
+# vendors whose old name became a product prefix in NVD: zohocorp:manageengine_X
+# was manageengine:X, and older CVEs stay filed under the old name
+VENDOR_RENAMES = {"zohocorp": "manageengine"}
 
 
 @dataclass(frozen=True)
@@ -67,6 +70,24 @@ class CPE:
     def same_product(self, other: "CPE") -> bool:
         return self.vendor == other.vendor and self.product == other.product and (
             self.part == other.part or ANY in (self.part, other.part))
+
+    def renamed(self) -> "CPE | None":
+        """The same product under the name NVD filed it by before a vendor
+        rename: zohocorp:manageengine_servicedesk_plus was
+        manageengine:servicedesk_plus (CVE-2014-5301 is only under the old
+        name). None when this vendor has no such rename."""
+        new = VENDOR_RENAMES.get(self.vendor)
+        if new and self.product.startswith(new + "_"):
+            return CPE(self.part, new, self.product[len(new) + 1:], self.version)
+        return None
+
+    def same_renamed(self, other: "CPE") -> bool:
+        """One of the two is the other's pre-rename name."""
+        for a, b in ((self, other), (other, self)):
+            r = a.renamed()
+            if r and r.vendor == b.vendor and r.product == b.product:
+                return True
+        return False
 
     def with_version(self, version: str) -> "CPE":
         return CPE(self.part, self.vendor, self.product, version)

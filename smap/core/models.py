@@ -79,8 +79,9 @@ _CWE_IMPACT = [
       "CWE-190", "CWE-191", "CWE-476", "CWE-824", "CWE-908"}, "memory"),
 ]
 _DESC_IMPACT = [
-    (r"remote code execution|remote command execution|execute arbitrary (?:code|commands?)|"
-     r"command injection|command execution|arbitrary command|\(rce\)", "RCE"),
+    (r"remote code execution|remote command execution|execute arbitrary (?:code|commands?|files?|programs?)|"
+     r"command injection|command execution|arbitrary command|\(rce\)|"
+     r"remote file inclusion|\(rfi\)", "RCE"),          # RFI runs the attacker's PHP (CWE-98 is RCE too)
     (r"buffer overflow|stack overflow|heap overflow|\bseh\b|remote overflow", "RCE?"),
     (r"authentication bypass|bypass authentication|without authentication|"
      r"bypass access control|access control bypass|improper access control", "auth bypass"),
@@ -135,6 +136,12 @@ def _impact_word(cwes, c, i, a, scope_dos, description) -> str:
         if word == "auth bypass" and i == "N" and a == "N" and c in ("L", "P", "H"):
             return "file read" if re.search(r"\bfiles?\b|read arbitrary|traversal",
                                             description or "", re.I) else "info leak"
+        # A traversal that can WRITE (I:H) is a file write, and a file write
+        # into a served or executed path is how it ends in code execution
+        # (CVE-2014-5301, '..' in an upload's filename): RCE when the text
+        # says so, RCE? otherwise. A read-only traversal (I:N) stays a read.
+        if word == "file read" and i == "H":
+            return "RCE" if re.search(_DESC_IMPACT[0][0], description or "", re.I) else "RCE?"
         return word
     if scope_dos:
         return "DoS"

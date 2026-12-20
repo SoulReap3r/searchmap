@@ -50,6 +50,17 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
         ids = {c.get("id") for c in raw}
         raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, cpe.version), offline=offline)
                      if c.get("id") not in ids]
+    # a vendor rename (zohocorp:manageengine_X was manageengine:X): the old
+    # name still holds older CVEs (CVE-2014-5301, ServiceDesk Plus)
+    old_name = cpe.renamed()
+    if old_name:
+        ids = {c.get("id") for c in raw}
+        raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*") if not match_version else old_name,
+                                               offline=offline) if c.get("id") not in ids]
+        if match_version:
+            ids = {c.get("id") for c in raw}
+            raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*"), offline=offline)
+                         if c.get("id") not in ids]
     # NVD's version match is exact: a CVE pinned to the release line "6.6"
     # is not returned for 6.6.1. Ask again for the line and merge.
     parts = match_version.split(".")
@@ -197,12 +208,28 @@ _GENERIC_PRODUCT_NAMES = {
 }
 
 
+_SMTP_STATUS = re.compile(r"^[245]\.0\.0$")
+
+
+def drop_status_code_version(svc: Service) -> None:
+    """A mail server's '2.0.0' is the RFC 3463 status code in its replies
+    ('214 2.0.0 This is OpenSMTPD', '221 2.0.0 Bye'), not its version: nmap
+    reported OpenSMTPD 2.0.0 on a box running 6.6.1, and the version-pinned
+    CVE-2020-7247 (OpenSMTPD 6.6) was then ruled out. Treat it as unknown."""
+    mail = svc.name in ("smtp", "submission", "smtps") or re.search(r"smtp|mail", svc.product or "", re.I)
+    if mail and _SMTP_STATUS.match(svc.version or ""):
+        svc.notes.append(f"nmap's version '{svc.version}' is an SMTP status code from the server's reply, "
+                         f"not a version: treated as unknown")
+        svc.version = ""
+
+
 def share_versions(services: list) -> None:
     """One program often listens on two ports and only one banner carries
     the version (Tomcat: HTTP on 8080 says 9.0.30, AJP on 8009 says nothing).
     Without it the silent port lists every CVE the product ever had. Give a
     versionless service the version of the same product on the same host."""
     for s in services:
+        drop_status_code_version(s)
         apply_pairings(s)
     known = {}
     for s in services:
@@ -647,14 +674,62 @@ _HOT_TITLE = re.compile(r"(?i)remote code|\brce\b|code execution|command executi
                         r"authentication bypass|backdoor")
 
 
+_CAMEL = re.compile(r"[A-Z]{2,}(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|[A-Z]+|\d+")
+
+
+def _title_product(title: str) -> str:
+    """The product part of an Exploit-DB title: 'SimplePHPGal 0.7 - Remote
+    File Inclusion' -> 'SimplePHPGal'."""
+    head = re.split(r"\s+-\s+", title or "", maxsplit=1)[0]
+    return re.split(r"\s+(?:v?\d[\w.]*|<=?|>=?|\(|\[)", head, maxsplit=1)[0].strip()
+
+
+_LOOSE_WORDS = {"plus", "pro", "server", "suite", "edition", "enterprise", "community", "free", "the",
+                "and", "for", "of", "web"}
+
+
+def names_every_word(title: str, name: str) -> bool:
+    """A page-title name of several words must be named whole: searchsploit
+    matched 'Simple PHP Photo Gallery' to the WordPress plugin 'Simple Photo
+    Gallery' and the Joomla component 'com_simplephotogallery' (no PHP), which
+    are other products."""
+    t = re.sub(r"[^a-z0-9]+", "", (title or "").lower())
+    words = [w for w in re.findall(r"[a-z0-9]+", (name or "").lower()) if len(w) >= 3 and w not in _LOOSE_WORDS]
+    return all(w in t for w in words)
+
+
+def abbreviates(title: str, name: str) -> bool:
+    """Is the exploit's product an in-order abbreviation of the name we saw?
+    A page titled 'Simple PHP Photo Gallery' is SimplePHPGal (Simple, PHP,
+    Gal-lery); 'Simple PHP Blog' is not (Blog). The first word must match
+    whole, every later part must start a later word, words may be skipped."""
+    toks = [t.lower() for t in _CAMEL.findall(_title_product(title))]
+    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", name or "")]
+    if len(toks) < 2 or not words or toks[0] != words[0]:
+        return False
+    i = 0
+    for t in toks:
+        while i < len(words) and not words[i].startswith(t):
+            i += 1
+        if i == len(words):
+            return False
+        i += 1
+    return True
+
+
 def _app_exploit_leads(svc: Service, app: dict, *, offline: bool) -> None:
     if not exploitdb.available():
         return
     name, ver = app["product"], app.get("version") or ""
+    keep = lambda e: _HOT_TITLE.search(e.title) and not _DOS_RX.search(e.title) and \
+        (not ver or title_fits(e.title, ver))
     exs = [e for e in exploitdb.by_query(f"{name} {ver}".strip())
-           if names_product(e.title, name) and not other_product(e.title, name)
-           and _HOT_TITLE.search(e.title) and not _DOS_RX.search(e.title)
-           and (not ver or title_fits(e.title, ver))]
+           if names_product(e.title, name) and not other_product(e.title, name) and keep(e)
+           and names_every_word(e.title, name)]
+    if not exs and len(name.split()) >= 2:
+        # Exploit-DB may spell it as one word: the page says 'Simple PHP Photo
+        # Gallery', the exploit 'SimplePHPGal 0.7 - Remote File Inclusion'
+        exs = [e for e in exploitdb.by_query(name.split()[0]) if abbreviates(e.title, name) and keep(e)]
     app["exploits"] = exs[:5]
     have = {f.cve_id for f in svc.findings}
     for e in exs[:3]:
@@ -771,6 +846,47 @@ def _promote_by_guess(svc: Service, *, offline: bool, resolved) -> None:
     svc.findings.sort(key=lambda f: f.priority)
 
 
+def _addon_title_leads(svc: Service, *, offline: bool) -> None:
+    """Exploits for this product WITH an add-on the banner cannot show:
+    'Sendmail with clamav-milter < 0.91.2 - Remote Command Execution'. The
+    version in such a title is the add-on's, so the usual version and
+    other-product filters drop it; it is kept as a lead that says what to
+    check (the PG box ClamAV: Sendmail 8.13.4, the milter behind it)."""
+    if not exploitdb.available() or not svc.product:
+        return
+    variants = nvd._query_variants(svc.product)
+    head = next(iter(re.findall(r"[a-z0-9]{3,}", variants[min(1, len(variants) - 1)].lower())), "")
+    if not head:
+        return
+    rx = re.compile(rf"^{re.escape(head)}\w*(?:\s+[\d.]+)?\s+with\s+([a-z][\w.-]+)", re.I)
+    have = {f.cve_id for f in svc.findings}
+    added = 0
+    for e in exploitdb.by_query(head):
+        m = rx.match(e.title or "")
+        if added >= 2 or not m or not _HOT_TITLE.search(e.title) or _DOS_RX.search(e.title):
+            continue
+        addon = m.group(1)
+        check = (f"is {addon} running behind {svc.product}? It does not show in the banner: look for it in "
+                 f"the SNMP process list (snmpwalk -v2c -c public {svc.host_ip or '<ip>'} 1.3.6.1.2.1.25.4.2.1.2), "
+                 f"the web pages, or the server's replies")
+        ev = f"Exploit-DB entry '{e.title}' works on {svc.product} when {addon} is behind it"
+        ids = [c for c in (e.cves or []) if c.upper().startswith("CVE-") and c not in have][:1]
+        f = _lead_finding(ids[0], f"{head} + {addon}", offline=offline, evidence=ev) if ids else None
+        if f is None:
+            f = CveFinding(cve_id=f"EDB-{e.edb_id}")
+            if f.cve_id in have:
+                continue
+            f.description, f.confidence, f.component = e.title, Confidence.POSSIBLE, f"{head} + {addon}"
+            f.evidence = [ev]
+            f.exploits = [e]
+        f.missing_evidence = [check]
+        svc.findings.append(f)
+        have.add(f.cve_id)
+        added += 1
+    if added:
+        svc.findings.sort(key=lambda f: f.priority)
+
+
 def enrich_service(svc: Service, *, offline: bool = False,
                    include_not_applicable: bool = False) -> None:
     """Populate svc.findings (CVEs, ranked) and svc.exploits (product-level
@@ -855,6 +971,7 @@ def enrich_service(svc: Service, *, offline: bool = False,
                                 0 if hot.search(e.title) else 1, 0 if e.is_metasploit else 1))
         svc.exploits = exs[:10]
     _exploit_title_leads(svc, offline=offline)
+    _addon_title_leads(svc, offline=offline)
     _script_findings(svc, offline=offline)
     _mark_backports(svc)
     _mark_wrong_os(svc)

@@ -97,9 +97,25 @@ def add_app(svc: Service, product: str, version: str, source: str) -> None:
                      "client": product.lower() in _CLIENT_SIDE})
 
 
+_GENERIC_TITLE_WORDS = {"login", "log", "sign", "in", "page", "admin", "administration", "panel", "home",
+                        "dashboard", "welcome", "index", "portal", "site", "web", "server", "default", "test",
+                        "my", "the", "of", "and", "to", "for", "your", "user", "console", "management"}
+
+
+def _product_like(name: str) -> bool:
+    """'Simple PHP Photo Gallery' is a product name, 'Welcome to our new site'
+    is prose: up to five words, each capitalised (or a number), at least two
+    of them not page words."""
+    words = name.split()
+    if not 2 <= len(words) <= 5 or not all(re.match(r"[A-Z0-9]", w) for w in words):
+        return False
+    return sum(1 for w in words if w.lower() not in _GENERIC_TITLE_WORDS) >= 2
+
+
 def title_candidates(title: str) -> list[tuple[str, str]]:
     """'Home | Mezzanine' -> [('Mezzanine', '')].  'Gitea: Git with a cup of
-    tea' -> [('Gitea', '')]. Chunks of more than three words are prose."""
+    tea' -> [('Gitea', '')]. Chunks of more than three words are prose, unless
+    they read as a product name ('Simple PHP Photo Gallery')."""
     if not title or _NO_TITLE.search(title):
         return []
     out = []
@@ -107,7 +123,8 @@ def title_candidates(title: str) -> list[tuple[str, str]]:
     for chunk in re.split(r"\s*[|–—·»:\[\]]\s*|\s+-\s+", title):
         name, ver = _split_name_version(chunk)
         low = name.lower().strip()
-        if (not low or low in _STOP or len(name.split()) > 3 or not re.search(r"[A-Za-z]{3}", name)
+        if (not low or low in _STOP or (len(name.split()) > 3 and not _product_like(name))
+                or not re.search(r"[A-Za-z]{3}", name)
                 or re.match(r"^[1-5]\d\d\b", low)):         # an HTTP status page: "503 Service Unavailable"
             continue
         out.append((name, ver))

@@ -227,3 +227,100 @@ def test_ingest_keeps_the_reply_of_an_unnamed_service_only(tmp_path):
     apps.from_reply(by[8081])
     assert [(a["product"], a["version"]) for a in by[9999].apps] == [("CorpBackup Agent", "2.1")]
     assert by[8081].apps == []
+
+
+# --- the four corpus misses: general patterns behind them -----------------------
+
+from smap.core.cpe import CPE                                             # noqa: E402
+from smap.core.models import ExploitRef, classify_impact                  # noqa: E402
+from smap.correlation import applicability                                # noqa: E402
+
+
+def test_a_product_name_title_of_four_words_is_a_candidate_prose_is_not():
+    assert apps.title_candidates("Simple PHP Photo Gallery") == [("Simple PHP Photo Gallery", "")]
+    assert apps.title_candidates("Welcome to our new web site") == []
+    assert apps.title_candidates("Login Page Admin Panel") == []
+
+
+def test_exploit_spelled_as_one_word_is_found_by_abbreviation():
+    assert engine.abbreviates("SimplePHPGal 0.7 - Remote File Inclusion (RFI)", "Simple PHP Photo Gallery")
+    assert not engine.abbreviates("Simple PHP Blog 0.4.0 - Multiple Remote Command", "Simple PHP Photo Gallery")
+    assert not engine.abbreviates("WordPress Plugin Simple Photo Gallery 1.7.8 - SQLi", "Simple PHP Photo Gallery")
+    # other products that share words are not this one
+    assert not engine.names_every_word("WordPress Plugin Simple Photo Gallery 1.7.8", "Simple PHP Photo Gallery")
+    assert engine.names_every_word("ManageEngine ServiceDesk 9.0 - Upload", "ManageEngine ServiceDesk Plus")
+
+
+def test_rfi_is_code_execution():
+    assert classify_impact([], "", "SimplePHPGal 0.7 - Remote File Inclusion (RFI)") == "RCE"
+
+
+def test_smtp_status_code_is_not_a_version():
+    smtp = Service(port=25, name="smtp", product="OpenSMTPD", version="2.0.0")
+    engine.drop_status_code_version(smtp)
+    assert smtp.version == "" and "status code" in smtp.notes[0]
+    real = Service(port=25, name="smtp", product="Postfix smtpd", version="2.5.1")
+    engine.drop_status_code_version(real)
+    assert real.version == "2.5.1"
+    web = Service(port=80, name="http", product="Foo httpd", version="2.0.0")
+    engine.drop_status_code_version(web)
+    assert web.version == "2.0.0"
+
+
+def test_exploit_for_the_product_with_an_add_on_is_a_lead_that_says_what_to_check(monkeypatch):
+    svc = Service(port=25, name="smtp", product="Sendmail", version="8.13.4/8.13.4/Debian-3sarge3",
+                  host_ip="10.0.0.7")
+    edb = ExploitRef(title="Sendmail with clamav-milter < 0.91.2 - Remote Command Execution",
+                     source="Exploit-DB", edb_id="4761", cves=["CVE-2007-4560"])
+    other = ExploitRef(title="Sendmail 8.12.8 - Prescan Remote Buffer Overflow", source="Exploit-DB", edb_id="1")
+    monkeypatch.setattr(engine.exploitdb, "available", lambda: True)
+    monkeypatch.setattr(engine.exploitdb, "by_query", lambda q: [edb, other])
+    monkeypatch.setattr(engine, "_lead_finding",
+                        lambda cid, comp, **kw: CveFinding(cve_id=cid, confidence=Confidence.POSSIBLE,
+                                                           component=comp, evidence=[kw["evidence"]]))
+    engine._addon_title_leads(svc, offline=True)
+    (f,) = svc.findings
+    assert f.cve_id == "CVE-2007-4560" and f.component == "sendmail + clamav-milter"
+    assert "clamav-milter is behind it" in f.evidence[0]
+    assert "snmpwalk" in f.missing_evidence[0] and "10.0.0.7" in f.missing_evidence[0]
+
+
+def test_vendor_rename_links_old_and_new_cpe_names():
+    new = CPE("a", "zohocorp", "manageengine_servicedesk_plus")
+    old = CPE("a", "manageengine", "servicedesk_plus")
+    assert new.renamed() == CPE("a", "manageengine", "servicedesk_plus", new.version)
+    assert new.same_renamed(old) and old.same_renamed(new)
+    assert CPE("a", "apache", "http_server").renamed() is None
+
+
+def _cve(configs, desc="", cid="CVE-X"):
+    return {"id": cid, "descriptions": [{"lang": "en", "value": desc}], "configurations": configs, "metrics": {}}
+
+
+def _cfg(*criteria):
+    return {"nodes": [{"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": c} for c in criteria]}]}
+
+
+def test_sibling_products_in_separate_configurations_do_not_demote_ours():
+    raw = _cve([_cfg("cpe:2.3:a:manageengine:servicedesk_plus:-:*:*:*:*:*:*:*"),
+                _cfg("cpe:2.3:a:manageengine:assetexplorer:-:*:*:*:*:*:*:*")],
+               desc="Directory traversal vulnerability in ServiceDesk Plus MSP v5 to v9.0 v9030; AssetExplorer v4 to v6.1.")
+    f = applicability.assess(raw, CPE("a", "zohocorp", "manageengine_servicedesk_plus", "7.6.0"))
+    assert f is not None and f.confidence == Confidence.PROBABLE         # the description's range holds 7.6.0
+    assert "v5 to v9.0" in f.evidence[0]
+    assert not any("primary vulnerable component" in e for e in f.evidence)
+    newer = applicability.assess(raw, CPE("a", "zohocorp", "manageengine_servicedesk_plus", "10.0"))
+    assert newer.confidence == Confidence.POSSIBLE                       # outside it: stays weak, not dropped
+
+
+def test_description_range_reader():
+    d = applicability.desc_range_holds
+    assert d("Widget Pro 3.2 and earlier allows", "acme_widget", "3.1") == "Widget Pro 3.2 and earlier"
+    assert d("Widget Pro 3.2 and earlier allows", "acme_widget", "3.3") == ""
+    assert d("in Widget before 2.4.1, a crafted", "acme_widget", "2.3") == "Widget before 2.4.1"
+    assert d("a bug in Server before 2.0", "foo_server", "1.0") == ""        # 'server' alone names nothing
+
+
+def test_write_capable_traversal_is_possible_code_execution():
+    assert classify_impact(["CWE-22"], "CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", "Directory traversal") == "RCE?"
+    assert classify_impact(["CWE-22"], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "read arbitrary files") == "file read"
