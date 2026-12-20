@@ -949,6 +949,26 @@ def _mark_pools(svc: Service) -> None:
 _WINDOWS_PLUMBING = re.compile(r"^Microsoft Windows (?:RPC|RPC over HTTP|netbios-ssn|Kerberos|Active Directory LDAP)\b")
 
 
+def _distro_fixed(svc: Service, *, offline: bool, include_not_applicable: bool) -> None:
+    """CVEs the distro's own advisories say this package revision has fixed
+    (osv.py): not applicable, whatever the upstream version says."""
+    from . import osv
+    done, label = osv.fixed(svc, offline=offline)
+    hit = [f for f in svc.findings if f.cve_id in done and f.component in ("", None)]
+    if not hit:
+        return
+    for f in hit:
+        f.confidence = Confidence.NOT_APPLICABLE
+        f.backport = f"fixed in {label} (OSV)"
+        f.evidence.append(f"the distro fixed it in this package revision: {label} (OSV)")
+    if not include_not_applicable:
+        svc.findings = [f for f in svc.findings if f not in hit]
+    note = (f"{len(hit)} CVE(s) matching the upstream version are fixed in this package revision "
+            f"({label}, per OSV): {', '.join(sorted(f.cve_id for f in hit)[:6])}"
+            + (" ..." if len(hit) > 6 else "") + (" (hidden)" if not include_not_applicable else ""))
+    svc.notes.append(note)
+
+
 def _mark_backports(svc: Service) -> None:
     """A distro package keeps the upstream version and backports the fix, so
     a version-only match with nothing to run is probably already patched. One
@@ -1120,6 +1140,7 @@ def enrich_service(svc: Service, *, offline: bool = False,
     _exploit_title_leads(svc, offline=offline)
     _addon_title_leads(svc, offline=offline)
     _script_findings(svc, offline=offline)
+    _distro_fixed(svc, offline=offline, include_not_applicable=include_not_applicable)
     _mark_backports(svc)
     _mark_wrong_os(svc)
     _mark_pools(svc)

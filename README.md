@@ -306,7 +306,15 @@ serialize round-trip, report generation, and the CLI (offline).
   WordPress plugins (Contact Form 7 5.0.3 from its `?ver=`), which nothing
   else read; the corpus is unchanged by it (write-ups rarely quote raw
   HTML). Still short of the exact version: Ghost and Drupal (the generator
-  says 3.0 / 8), Roundcube and Nextcloud (named only).
+  says 3.0 / 8), Roundcube and Nextcloud (named only). (6) The distro package
+  revision in an OpenSSH banner (`8.9p1 Ubuntu 3ubuntu0.10`) is checked
+  against Ubuntu's and Debian's own advisories (OSV.dev): a CVE they list for
+  the release's first package and no longer for the installed revision was
+  backported and is dropped (positive evidence only; no data changes
+  nothing). On the corpus it removes a false #1 (regreSSHion, patched in
+  3ubuntu0.10) on PermX and UnderPass, nothing else moves. Left out: (4)
+  favicon hashes (nuclei's 694) named 4 of 16 bench apps, all already
+  named, and never a version.
 
 ## Limitations / honesty
 
