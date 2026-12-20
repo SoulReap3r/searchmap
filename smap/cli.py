@@ -313,7 +313,8 @@ class _Run:
         out = ["nmap-xml" if self.a.xml else "nmap"]
         out += ["snmp-check"] if snmp else []
         out += ["active-fingerprint"] if fp else []
-        out += ["NVD", "CISA-KEV", "Exploit-DB"]
+        from .intelligence import grype
+        out += ["NVD", "CISA-KEV", "Exploit-DB"] + (["Grype"] if grype.available() else [])
         out += ["creds-test"] if "creds-test" in self.used else []
         return out
 
@@ -702,6 +703,13 @@ def cmd_update(argv: list[str]) -> int:
             print(f"[+] VulnCheck KEV: {info['count']} CVEs, {info['with_exploits']} with exploit links")
         except Exception as ex:
             print(f"[!] VulnCheck KEV update failed: {ex}")
+    from .intelligence import grype
+    if grype.binary():
+        print("[*] refreshing Grype's vulnerability database (grype db update) ...")
+        try:
+            print(f"[+] Grype: {grype.update()}")
+        except Exception as ex:
+            print(f"[!] Grype db update failed: {ex}")
     from .fingerprint import wappalyzer
     print("[*] refreshing Wappalyzer fingerprints (enthec/webappanalyzer) ...")
     try:

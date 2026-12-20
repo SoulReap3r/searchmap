@@ -95,6 +95,11 @@ def run_doctor(argv: list[str]) -> int:
     c.print(f"  intel cache: {st['entries']} entries, {st['bytes']//1024} KiB  [dim]{st['dir']}[/]")
     c.print(f"  CISA KEV feed: " + ("[green]present[/]" if cisa.have_feed()
             else "[yellow]absent[/] [dim](run: searchmap update-db)[/]"))
+    from .intelligence import grype
+    gs = grype.status()
+    c.print(f"  Grype offline CVE db: " + (f"[green]present[/] [dim]{gs['binary']}, db built {gs['built']} (mode {grype.MODE})[/]"
+            if gs["binary"] and gs["db"] else ("[yellow]binary found, no database[/] [dim](run: grype db update)[/]" if gs["binary"]
+            else "[dim]not installed (optional: grype + `grype db update`, ~4 GB; offline CVE matching)[/]")))
     from .fingerprint import wappalyzer
     c.print(f"  Wappalyzer fingerprints: " + (f"[green]present[/] [dim]{len(wappalyzer._db())} server-side technologies (mode {wappalyzer.MODE})[/]"
             if wappalyzer.have_feed() else "[yellow]absent[/] [dim](fetched on the first online scan, or run: searchmap update-db)[/]"))

@@ -24,3 +24,10 @@ def _no_osv(monkeypatch):
     """Nor on OSV.dev answers (network, cache)."""
     from smap.intelligence import osv
     monkeypatch.setattr(osv, "MODE", "off")
+
+
+@pytest.fixture(autouse=True)
+def _no_grype(monkeypatch):
+    """Nor on a Grype binary and database the box may have."""
+    from smap.intelligence import grype
+    monkeypatch.setattr(grype, "MODE", "off")

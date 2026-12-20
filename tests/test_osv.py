@@ -51,8 +51,8 @@ def test_engine_drops_fixed_cves(monkeypatch):
                   CveFinding("CVE-2023-48795", confidence=Confidence.CONFIRMED, component="Some App")]
     engine._distro_fixed(s, offline=True, include_not_applicable=False)
     assert [f.cve_id for f in s.findings] == ["CVE-2020-15778", "CVE-2023-48795"]
-    assert any("CVE-2024-6387" in n and "OSV" in n for n in s.notes)
+    assert any("CVE-2024-6387" in n and "package revision" in n for n in s.notes)
     s2 = ssh("8.9p1 Ubuntu 3ubuntu0.10")
     s2.findings = [CveFinding("CVE-2024-6387", confidence=Confidence.CONFIRMED)]
     engine._distro_fixed(s2, offline=True, include_not_applicable=True)
-    assert s2.findings[0].confidence == Confidence.NOT_APPLICABLE and "OSV" in s2.findings[0].backport
+    assert s2.findings[0].confidence == Confidence.NOT_APPLICABLE and s2.findings[0].backport.startswith("fixed in")

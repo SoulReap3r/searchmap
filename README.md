@@ -66,6 +66,7 @@ surface across every host comes last. A saved `--xml` scan prints in scan order.
 | **Exploit-DB** | public exploits / PoCs | local `searchsploit` | local |
 | **VulnCheck KEV** (optional, free token) | exploit repositories for known-exploited CVEs, shown on findings | daily backup download | local index |
 | **nmap NSE** | version-less protocol bugs (MS17-010) | `--cve` | n/a |
+| **Grype** database (optional: `grype` + `grype db update`, ~4 GB) | offline CVE matching where NVD had nothing; Ubuntu/Debian per-release fixed / not-affected verdicts | `grype db update` | local, SQLite |
 | **Wappalyzer** fingerprints ([enthec/webappanalyzer](https://github.com/enthec/webappanalyzer), GPL-3.0) | web apps, WordPress plugins and their versions from headers, cookies, meta, script paths, HTML | fetched on the first online scan, weekly refresh | local copy (not shipped in this repo) |
 
 Everything is cached under `~/.local/share/searchmap/`. `--offline` serves only
@@ -100,7 +101,7 @@ ln -sf "$PWD/searchmap.py" ~/.local/bin/searchmap
 pipx install .        # or: pip install --user .
 ```
 
-Requires Python ≥3.10 and `nmap` + `searchsploit`. Optional tools (nxc, whatweb,
+Requires Python ≥3.10 and `nmap` + `searchsploit`. Optional tools (nxc, whatweb, grype,
 nuclei, …) are used when present and never fatal if missing — run
 `searchmap doctor` to see what's available.
 
@@ -356,6 +357,30 @@ serialize round-trip, report generation, and the CLI (offline).
   HTML, read for no plugin Wappalyzer lacks. Those are the next round; any
   fix after this makes batch 8 a tuned set, so the number after them comes
   from a batch 9.
+
+- **2026-12-21 — Grype as an offline source (measured three ways).** Grype's
+  database (NVD ranges, the distros' security trackers, KEV, EPSS, ~4 GB)
+  matches a CPE locally in about a second. Handed the CPEs searchmap
+  resolves, it returned offline every CVE NVD's search had dropped (PRTG,
+  Webmin 1.890, Ghostcat, Nostromo, regreSSHion). Measured on the offline
+  corpus: as a *supplement* to every lookup it made ranking worse (top-3 62
+  -> 59, +12 min): it adds in-range server CVEs the NVD route lacks (eight
+  2026 nginx CVEs for 1.18.0, filed under f5:nginx_open_source) and they
+  crowd the application foothold. *Replacing* NVD with it was far worse
+  (top-3 41, not found 30 -> 50): the resolver, aliases, sibling names,
+  described apps and exploit-title leads do most of the work and bare CPE
+  matching cannot. So it runs in **fill** mode: Grype answers only where the
+  NVD route had nothing for a product (empty offline cache, NVD down, a CPE
+  NVD's search cannot find) - ranks identical to the baseline, +3 min on the
+  corpus, and on a live Metasploitable 2 scan it added PHP-CGI argument
+  injection (CVE-2012-1823, a real way in) at +20 s of analysis (cached a
+  day per CPE). Its Ubuntu/Debian tracker data replaces the OSV calls:
+  `fixed in <revision>` for every package offline, plus the releases'
+  **not-affected** verdicts, which need no revision (UnderPass's Apache
+  2.4.52 "(Ubuntu)" on 22.04 drops 7; PermX's Apache, whose banner does not
+  say Ubuntu, keeps them). Auto-detected: `grype` on PATH plus a database;
+  `searchmap update-db` refreshes it; `doctor` shows it; `SMAP_GRYPE=off|on|only`
+  for measurement.
 
 ## Limitations / honesty
 

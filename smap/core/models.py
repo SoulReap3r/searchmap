@@ -451,6 +451,11 @@ class Service:
     # only promotes the CVEs and exploits it fits, it never rules one out.
     guess_version: str = ""
     guess_basis: str = ""                                     # why: 'Ubuntu 18.04 stock package (...)'
+    # the host's distro release as distro.release() read it from its banners:
+    # family ('ubuntu'/'debian') and the candidate releases ('22.04'); empty
+    # when no banner named one. Read by osv.not_affected.
+    distro_family: str = ""
+    distro_releases: list = field(default_factory=list)
     # what an unidentified service answered (nmap's servicefp), readable, and the probe that got it
     reply: str = ""
     reply_probe: str = ""

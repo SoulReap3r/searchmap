@@ -46,20 +46,23 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
     # whole list, once per product (cached, shared by every version seen),
     # and judge each record here.
     from ..core.cpe import CPE as _CPE
-    raw = nvd.fetch_cves(cpe.with_version("*"), offline=offline)
+    from . import grype
+    # Grype 'only' mode (measurement): its offline database replaces the NVD list
+    use_only = grype.MODE == "only" and grype.available()
+    raw = [] if use_only else nvd.fetch_cves(cpe.with_version("*"), offline=offline)
     # The same product under ANY vendor: NVD accepts a wildcard vendor in the
     # match string, which covers vendor renames without a table of them. Only
     # for a distinctive product name - 'server' or 'manager' under every
     # vendor would be other people's software.
     any_vendor = len(cpe.product) >= 5 and cpe.product not in _GENERIC_PRODUCT_NAMES
-    if any_vendor:
+    if any_vendor and not use_only:
         ids = {c.get("id") for c in raw}
         raw = raw + [c for c in nvd.fetch_cves(_CPE(cpe.part, "*", cpe.product, "*"), offline=offline)
                      if c.get("id") not in ids]
     # a vendor rename (zohocorp:manageengine_X was manageengine:X): the old
     # name still holds older CVEs (CVE-2014-5301, ServiceDesk Plus)
     old_name = cpe.renamed()
-    if old_name:
+    if old_name and not use_only:
         ids = {c.get("id") for c in raw}
         raw = raw + [c for c in nvd.fetch_cves(old_name.with_version("*"), offline=offline)
                      if c.get("id") not in ids]
@@ -69,7 +72,8 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
     # apache:james and james_server): the vendor's product named by the long
     # name's first word is read too, each record judged under its own name
     head = cpe.product.split("_")[0]
-    if "_" in cpe.product and cpe.vendor != "*" and len(head) >= 4 and head not in _GENERIC_PRODUCT_NAMES:
+    if "_" in cpe.product and cpe.vendor != "*" and len(head) >= 4 and head not in _GENERIC_PRODUCT_NAMES \
+            and not use_only:
         short = _CPE(cpe.part, cpe.vendor, head, cpe.version)
         ids = {c.get("id") for c in raw}
         pairs += [(c, short) for c in nvd.fetch_cves(short.with_version("*"), offline=offline)
@@ -82,6 +86,14 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
         if f.confidence == Confidence.NOT_APPLICABLE and not include_not_applicable:
             continue
         findings.append(f)
+    # Grype's offline database (the same NVD ranges, matched locally). By
+    # default it fills in where the NVD route had nothing for the product
+    # (empty offline cache, NVD down, a CPE its search cannot find); in "on"
+    # mode it supplements every lookup, which measured worse (see grype.py).
+    # A version is needed: without one every CVE of the product would match.
+    if match_version and grype.available() and (grype.MODE in ("on", "only") or not pairs):
+        have = {f.cve_id for f in findings}
+        findings += grype.findings(cpe.to_string(), product, match_version, exclude=have)
 
     # Ambiguous product name: NVD files one program under several product
     # entries that fit the banner equally (nazgul:nostromo and
@@ -982,19 +994,24 @@ def _distro_fixed(svc: Service, *, offline: bool, include_not_applicable: bool) 
     (osv.py): not applicable, whatever the upstream version says."""
     from . import osv
     done, label = osv.fixed(svc, offline=offline)
-    hit = [f for f in svc.findings if f.cve_id in done and f.component in ("", None)]
-    if not hit:
-        return
-    for f in hit:
-        f.confidence = Confidence.NOT_APPLICABLE
-        f.backport = f"fixed in {label} (OSV)"
-        f.evidence.append(f"the distro fixed it in this package revision: {label} (OSV)")
-    if not include_not_applicable:
-        svc.findings = [f for f in svc.findings if f not in hit]
-    note = (f"{len(hit)} CVE(s) matching the upstream version are fixed in this package revision "
-            f"({label}, per OSV): {', '.join(sorted(f.cve_id for f in hit)[:6])}"
-            + (" ..." if len(hit) > 6 else "") + (" (hidden)" if not include_not_applicable else ""))
-    svc.notes.append(note)
+    never, label2 = osv.not_affected(svc)
+    verdicts = [(done, f"fixed in {label}", f"the distro fixed it in this package revision: {label}",
+                 f"are fixed in this package revision ({label}, per the distro's tracker)"),
+                (never - done, f"not affected: {label2}", f"the distro's tracker marks this release's package not affected: {label2}",
+                 f"are ones the distro's tracker marks not affected for {label2}")]
+    for ids, backport, evidence, phrase in verdicts:
+        hit = [f for f in svc.findings if f.cve_id in ids and f.component in ("", None)]
+        if not hit:
+            continue
+        for f in hit:
+            f.confidence = Confidence.NOT_APPLICABLE
+            f.backport = backport
+            f.evidence.append(evidence)
+        if not include_not_applicable:
+            svc.findings = [f for f in svc.findings if f not in hit]
+        svc.notes.append(f"{len(hit)} CVE(s) matching the upstream version {phrase}: "
+                         f"{', '.join(sorted(f.cve_id for f in hit)[:6])}"
+                         + (" ..." if len(hit) > 6 else "") + (" (hidden)" if not include_not_applicable else ""))
 
 
 def _mark_backports(svc: Service) -> None:

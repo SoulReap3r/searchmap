@@ -178,6 +178,8 @@ def infer(services) -> list[str]:
     fam, rels, basis = release(services)
     if not rels:
         return []
+    for s in services:
+        s.distro_family, s.distro_releases = fam, list(rels)
     said = []
     where = _rel_name(fam, rels)
     from_ = ", ".join(basis[:3])
