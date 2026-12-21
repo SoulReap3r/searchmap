@@ -178,7 +178,8 @@ def _conf_label(f) -> Text:
     merely could not be compared. Revert: return the plain lower-cased value."""
     lab = f.confidence.word_for(getattr(f, "weak", ""))
     t = Text(lab, style=_CONF_STYLE[f.confidence.value])
-    mark = {"present": (" ✓", "bold green"), "absent": (" ✗", "bold red"), "login": (" ✓🔒", "yellow")}.get(getattr(f, "check", ""))
+    mark = {"present": (" ✓", "bold green"), "vulnerable": (" ✓✓", "bold green"), "absent": (" ✗", "bold red"),
+            "login": (" ✓🔒", "yellow")}.get(getattr(f, "check", ""))
     if mark:
         t.append(mark[0], style=mark[1])
     return t
@@ -825,7 +826,8 @@ def _key(c: Console, full: bool = False) -> None:
     c.print("\n")
     c.rule("[bold light_goldenrod1]KEY[/]", style="light_goldenrod1")
     c.print("  [bold]✓ / ✗[/]  an existence check asked the host (one GET, OPTIONS or PING): [green]✓[/] the vulnerable "
-            "component answered, [red]✗[/] it is not there (row sinks), [yellow]✓🔒[/] there behind a login")
+            "component answered, [red]✗[/] it is not there (row sinks), [yellow]✓🔒[/] there behind a login; "
+            "[green]✓✓[/] a Metasploit check method (lab profile) said the target is vulnerable")
     c.print()
     c.print("  [bold]match[/]   is the detected version inside NVD's affected range?  "
             "[bold yellow]Not proof it is exploitable[/] - testing shows that.")

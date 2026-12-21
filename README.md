@@ -184,18 +184,18 @@ smap/
                  leads (exploit titles, port modules, apps, NSE), titles (what a title says),
                  windows (builds, SMB banners), verdicts (distro fixed, wrong OS, pools);
                  sources nvd, grype, osv, epss, cisa, exploitdb, msf, vulncheck, creds, distro
-  correlation/   applicability (the confidence engine), checks (existence checks the host answers)
+  correlation/   applicability (the confidence engine), checks (existence checks the host answers), msfcheck (Metasploit check methods, lab)
   recommendations/
   protocols/     per-service enumeration knowledge (nxc-pointed)
   policies/      exam/lab manifest + enforcement
   reporting/     terminal (rich), json, markdown, html
-tests/           306 tests inc. real NVD fixtures for false-positive resistance
+tests/           308 tests inc. real NVD fixtures for false-positive resistance
 ```
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/ -q      # 306 tests
+python3 -m pytest tests/ -q      # 308 tests
 ```
 
 Covers version ordering, **applicability against frozen real NVD records**
@@ -614,6 +614,24 @@ ranking.
   alone is `absent` (OPTIONS does not allow PUT) and sinks. The corpus
   cannot measure this: its fixtures never saw these requests, so the proof
   is live boxes only. 306 tests.
+
+- **2026-12-22 — Metasploit check methods, lab profile
+  (`correlation/msfcheck.py`).** About 1,750 modules implement `check`:
+  the framework's own detection logic for the bug, run without a payload.
+  On `--profile lab` the host's top candidates that carry such a module
+  and that no existence check already settled as absent are checked in
+  one msfconsole run from a resource script (markers printed in `<ruby>`
+  blocks around each `check`, read back into verdicts). `The target is
+  vulnerable` ranks above everything inferred (`✓✓`); `appears to be
+  vulnerable` counts as present; `not exploitable` sinks the row; `cannot
+  reliably check` leaves it alone. Policy capability `msf_check`, lab
+  only: some checks send malformed requests the exam rules would not let a
+  tool send on its own. Live: Metasploitable 2 - PHP-CGI and distcc
+  `vulnerable` at #1 and #4, the Tomcat 11 partial-PUT CVE `absent` on
+  5.5, 26 s for eleven checks; Metasploitable 3 - Elasticsearch
+  CVE-2014-3120 `vulnerable` at #1, Jenkins present, the Groovy sandbox
+  bypass (CVE-2015-1427) `absent` on 1.1.1, Tomcat PUT `absent`, 4 s for
+  ten checks on 42 services. 308 tests.
 
 ## Limitations / honesty
 

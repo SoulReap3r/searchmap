@@ -572,6 +572,20 @@ def _analyse_host(h, run: _Run) -> None:
                                           else "checked, behind a login: ") + f.check_evidence)
         run.used.add("existence-checks")
         lap("checks")
+    # stage 3c — lab profile: Metasploit check methods on what is still open
+    if policy.allows("msf_check"):
+        from .correlation import msfcheck
+        if msfcheck.available():
+            run.doing(h.ip, "msf check methods")
+            done = msfcheck.run_host(services)
+            if done:
+                run.say(f"[i] {h.ip} msf check: " + ", ".join(f"{c} {v}" for c, v, _ in done[:6])
+                        + (f" (+{len(done) - 6} more)" if len(done) > 6 else ""))
+                for f in (f for s in services for f in s.findings if f.check_evidence.startswith("msf check")):
+                    if f.check_evidence not in f.evidence:
+                        f.evidence.insert(0, f.check_evidence)
+            run.used.add("msf-check")
+            lap("msf check")
 
     # optional lab-only stage — actively test default creds (wraps changeme)
     if a.creds_test and a.profile == "lab":

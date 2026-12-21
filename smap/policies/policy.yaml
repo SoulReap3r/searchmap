@@ -14,6 +14,7 @@ capabilities:
   snmp_probe:         "one SNMP GET to UDP 161 with community 'public' (the probe nmap -sU -sV sends)"
   ipmi_probe:         "one RMCP presence ping to UDP 623 (the probe nmap -sU sends)"
   nmap_cve_scripts:   "nmap NSE vuln/vulners scripts"
+  msf_check:          "Metasploit module check methods on the top candidates (detection logic, no payload; some send malformed requests)"
   nuclei:             "nuclei automated scanner (templates can trigger the bug)"
   nikto:              "nikto web scanner"
   cred_spray:         "automated credential spraying/guessing"
@@ -28,6 +29,6 @@ profiles:
   lab:
     description: "Opt-in. Adds automated scanners against explicitly authorized lab targets."
     allowed:   [nvd_lookup, kev, searchsploit, active_fingerprint, nmap_service_scan,
-                nmap_cve_scripts, nuclei, nikto, snmp_probe, ipmi_probe, web_enum]
+                nmap_cve_scripts, nuclei, nikto, snmp_probe, ipmi_probe, web_enum, msf_check]
     flagged:   [cred_spray]
     denied:    [exploit_exec]        # even in lab mode, searchmap never auto-exploits

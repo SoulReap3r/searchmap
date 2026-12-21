@@ -252,7 +252,8 @@ class CveFinding:
     login_listed: bool = False
     # an existence check's answer (correlation/checks.py): 'present' - the
     # vulnerable component answered, 'absent' - it is not there, 'login' -
-    # there behind a login; '' - no check, or it could not tell
+    # there behind a login; 'vulnerable' - a Metasploit check method said so
+    # (correlation/msfcheck.py, lab profile); '' - no check, or it could not tell
     check: str = ""
     check_evidence: str = ""
     # which engine pass produced it ('nvd', 'grype', 'app', 'port', 'title',
@@ -405,11 +406,13 @@ class CveFinding:
             tier = -1
         # an existence check outranks inference: the component answered, or it
         # is not there at all (the row stays, under everything that might be)
-        if self.check == "present" and tier > -1:
+        if self.check == "vulnerable":
+            tier = -1                   # the framework's own check said so: above everything inferred
+        elif self.check == "present" and tier > -1:
             tier = min(tier, 0)
         elif self.check == "absent":
             tier = max(tier, 3)
-        return (tier, -self.actionability - (6.0 if self.check == "present" else 0.0))
+        return (tier, -self.actionability - (6.0 if self.check in ("present", "vulnerable") else 0.0))
 
 
 @dataclass
