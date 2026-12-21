@@ -250,6 +250,11 @@ class CveFinding:
     # the port lists a known default login for its product (set by the
     # engine): an authenticated bug there is a chain the operator will try
     login_listed: bool = False
+    # an existence check's answer (correlation/checks.py): 'present' - the
+    # vulnerable component answered, 'absent' - it is not there, 'login' -
+    # there behind a login; '' - no check, or it could not tell
+    check: str = ""
+    check_evidence: str = ""
     # which engine pass produced it ('nvd', 'grype', 'app', 'port', 'title',
     # 'addon', 'nse', 'smb-os', 'guess'): tools/eval_corpus.py counts hits per
     # pass so a rule that never fires on blind data can be seen and removed
@@ -328,6 +333,8 @@ class CveFinding:
         It ranks first (tier -1) and is marked !!. It is not a
         guarantee: patches, config and firewalls are not in a banner."""
         v = self.cvss_vector or ""
+        if self.check == "absent":
+            return False            # the host said the component is not there
         return (self.confidence == Confidence.CONFIRMED and not self.weak and not self.is_dos
                 and "AV:N" in v and ("PR:N" in v or "Au:N" in v) and "UI:R" not in v
                 and self.impact in ("RCE", "upload", "auth bypass")
@@ -396,7 +403,13 @@ class CveFinding:
             tier = max(tier, 3)
         if tier == 0 and self.go_first:
             tier = -1
-        return (tier, -self.actionability)
+        # an existence check outranks inference: the component answered, or it
+        # is not there at all (the row stays, under everything that might be)
+        if self.check == "present" and tier > -1:
+            tier = min(tier, 0)
+        elif self.check == "absent":
+            tier = max(tier, 3)
+        return (tier, -self.actionability - (6.0 if self.check == "present" else 0.0))
 
 
 @dataclass

@@ -177,7 +177,11 @@ def _conf_label(f) -> Text:
     range is labelled 'weak' so the reader can tell it from a real range that
     merely could not be compared. Revert: return the plain lower-cased value."""
     lab = f.confidence.word_for(getattr(f, "weak", ""))
-    return Text(lab, style=_CONF_STYLE[f.confidence.value])
+    t = Text(lab, style=_CONF_STYLE[f.confidence.value])
+    mark = {"present": (" ✓", "bold green"), "absent": (" ✗", "bold red"), "login": (" ✓🔒", "yellow")}.get(getattr(f, "check", ""))
+    if mark:
+        t.append(mark[0], style=mark[1])
+    return t
 
 
 _IMPACT_STYLE = {"RCE": "bold red", "upload": "bold red", "SQLi": "red", "auth bypass": "red",
@@ -536,7 +540,7 @@ def _cve_table(c: Console, svc: Service, applicable: list, shown: list,
     t = Table(box=_DOT_HEAD, padding=(0, 1), expand=False, show_edge=False, pad_edge=False)
     # fixed columns keep their width; only the description gives way
     t.add_column("CVE", style="cyan", no_wrap=True, min_width=18)
-    t.add_column("match", no_wrap=True, min_width=10)
+    t.add_column("match", no_wrap=True, min_width=13)
     t.add_column("impact", no_wrap=True, min_width=11)
     t.add_column("CVSS", justify="right", no_wrap=True, min_width=4)
     # KEV only in -v: half the eval corpus' real ways in (vsftpd backdoor,
@@ -777,7 +781,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         # the id and the match word are what the row is for: they keep their
         # full width and the two free-text columns give way instead
         t.add_column("CVE", style="bold", no_wrap=True, min_width=19)
-        t.add_column("match", no_wrap=True, min_width=10)
+        t.add_column("match", no_wrap=True, min_width=13)
         t.add_column("impact", no_wrap=True, min_width=11)
         t.add_column("CVSS", justify="right", no_wrap=True, min_width=4)
         t.add_column("exploit", style="green", no_wrap=True, overflow="ellipsis", max_width=46)
@@ -820,6 +824,8 @@ def _key(c: Console, full: bool = False) -> None:
     C = _CONF_STYLE
     c.print("\n")
     c.rule("[bold light_goldenrod1]KEY[/]", style="light_goldenrod1")
+    c.print("  [bold]✓ / ✗[/]  an existence check asked the host (one GET, OPTIONS or PING): [green]✓[/] the vulnerable "
+            "component answered, [red]✗[/] it is not there (row sinks), [yellow]✓🔒[/] there behind a login")
     c.print()
     c.print("  [bold]match[/]   is the detected version inside NVD's affected range?  "
             "[bold yellow]Not proof it is exploitable[/] - testing shows that.")

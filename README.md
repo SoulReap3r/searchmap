@@ -184,18 +184,18 @@ smap/
                  leads (exploit titles, port modules, apps, NSE), titles (what a title says),
                  windows (builds, SMB banners), verdicts (distro fixed, wrong OS, pools);
                  sources nvd, grype, osv, epss, cisa, exploitdb, msf, vulncheck, creds, distro
-  correlation/   applicability (the confidence engine)
+  correlation/   applicability (the confidence engine), checks (existence checks the host answers)
   recommendations/
   protocols/     per-service enumeration knowledge (nxc-pointed)
   policies/      exam/lab manifest + enforcement
   reporting/     terminal (rich), json, markdown, html
-tests/           301 tests inc. real NVD fixtures for false-positive resistance
+tests/           306 tests inc. real NVD fixtures for false-positive resistance
 ```
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/ -q      # 301 tests
+python3 -m pytest tests/ -q      # 306 tests
 ```
 
 Covers version ordering, **applicability against frozen real NVD records**
@@ -587,6 +587,33 @@ ranking.
   from 10/35 to 25/45: the reading now mostly works, and what is left is
   ranking against genuine newer CVEs on the same port, and chains that
   need a password the scan does not have.
+
+- **2026-12-22 — existence checks (`correlation/checks.py`).** The ranking
+  had run out of evidence a scan can read, so the next kind of evidence is
+  a question the host answers. After ranking, each of a host's top
+  candidates with a row in the check table gets one browse-class request:
+  OPTIONS for PUT (Tomcat PUT), GET /manager/html (Tomcat manager), a TCP
+  connect to 8009 (Ghostcat), GET /script (Jenkins script console),
+  /jnlpJars/jenkins-cli.jar (Jenkins CLI), phpMyAdmin's setup.php,
+  /cgi-bin/php* (PHP-CGI), Drupal's /user/register form (Drupalgeddon 2),
+  Elasticsearch's /_nodes, Axis2's admin console, PROPFIND in OPTIONS
+  (IIS 6 WebDAV), FTP `SITE HELP` for CPFR/CPTO (ProFTPD mod_copy), Redis
+  `PING` for no password, /cgi-bin/ (Shellshock), PHPUnit's eval-stdin,
+  Webmin's password_change.cgi. Sixteen rows, every one a GET, OPTIONS,
+  HEAD-class fetch or a client's first line; nothing fires a bug. The
+  answer is `present` (the row moves to the top tier with a `✓`), `absent`
+  (it sinks below everything that might be, `✗`, and loses any `!!`) or
+  `login` (there, behind a login, `✓🔒`); the evidence line says what was
+  asked. Answers are cached per check and port, so a host costs a few
+  requests: Metasploitable 3's 36 services took 1 s of checks.
+  Live: Metasploitable 2 - PHP-CGI (CVE-2012-1823) `present` and up to #3,
+  phpMyAdmin's setup.php `absent` and gone from the top ten, Ghostcat
+  `present` (AJP is open); Metasploitable 3 - the Jenkins script console
+  `present` at #1 and #2, Elasticsearch's open API `present`, Axis2's admin
+  console `present`, and the Tomcat PUT row that had been `!!` on version
+  alone is `absent` (OPTIONS does not allow PUT) and sinks. The corpus
+  cannot measure this: its fixtures never saw these requests, so the proof
+  is live boxes only. 306 tests.
 
 ## Limitations / honesty
 

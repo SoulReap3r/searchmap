@@ -555,6 +555,24 @@ def _analyse_host(h, run: _Run) -> None:
     list(run.svc_pool.map(one, services))
     lap("correlate")
 
+    # stage 3b — existence checks: one browse-class request per top candidate
+    # (is the manager there, does OPTIONS allow PUT, is AJP open) so a row the
+    # host can answer for ranks on that answer, not on inference
+    if run.fp:
+        from .correlation import checks
+        run.doing(h.ip, "existence checks")
+        n_marked = checks.run_host(services, get=lambda url, method="GET": web._http_get(url, method=method, timeout=checks.TIMEOUT))
+        if n_marked:
+            marks = [f for s in services for f in s.findings if f.check]
+            run.say(f"[i] {h.ip} existence checks: " + ", ".join(
+                f"{f.cve_id} {f.check}" for f in marks[:6]) + (f" (+{len(marks) - 6} more)" if len(marks) > 6 else ""))
+            for f in marks:
+                if f.check_evidence and f.check_evidence not in f.evidence:
+                    f.evidence.insert(0, ("checked: " if f.check == "present" else "checked, absent: " if f.check == "absent"
+                                          else "checked, behind a login: ") + f.check_evidence)
+        run.used.add("existence-checks")
+        lap("checks")
+
     # optional lab-only stage — actively test default creds (wraps changeme)
     if a.creds_test and a.profile == "lab":
         from .intelligence import creds

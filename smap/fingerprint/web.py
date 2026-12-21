@@ -79,7 +79,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _http_get(url: str, host: str = "", timeout: float = 0):
+def _http_get(url: str, host: str = "", timeout: float = 0, method: str = "GET"):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -87,7 +87,7 @@ def _http_get(url: str, host: str = "", timeout: float = 0):
     headers = {"User-Agent": "searchmap"}
     if host:
         headers["Host"] = host
-    req = urllib.request.Request(url, headers=headers)
+    req = urllib.request.Request(url, headers=headers, method=method)
     try:
         with opener.open(req, timeout=timeout or TIMEOUT) as r:
             return _headers(r.headers), r.read(65536), r.status
