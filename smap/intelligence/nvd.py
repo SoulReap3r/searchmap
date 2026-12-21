@@ -290,7 +290,9 @@ def _resolve_app_exact(name: str, version: str = "", *, offline: bool = False) -
     # records (hp:power_manager). Read the name as '<vendor> <product>' and
     # keep the guess only if NVD has CVEs filed under exactly that pair.
     words = norm.split()
-    if len(words) >= 2 and not offline:
+    if len(words) >= 2:
+        # offline, fetch_cves answers from the cache only: a guess an online
+        # run already checked keeps working without the network
         guess = CPE("a", words[0], "_".join(words[1:]), "*")
         if fetch_cves(guess, offline=offline, max_pages=1):
             return CPE(guess.part, guess.vendor, guess.product, version or "*")

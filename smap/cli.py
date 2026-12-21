@@ -305,6 +305,7 @@ class _Run:
         self.hosts_pool = ThreadPoolExecutor(max_workers=max(1, min(4, a.workers)))
         self.svc_pool = ThreadPoolExecutor(max_workers=max(1, a.workers))
         self.snmp = not a.no_udp and policy.allows("snmp_probe")
+        self.ipmi = not a.no_udp and policy.allows("ipmi_probe")
         self.fp = not a.no_fp and policy.allows("active_fingerprint")
         self.web_enum = self.fp and not getattr(a, "no_web_enum", False) and policy.allows("web_enum")
 
@@ -445,6 +446,16 @@ def _analyse_host(h, run: _Run) -> None:
             h.services.append(svc)
         run.used.add("snmp-check")
     lap("snmp")
+    # stage 1c' — UDP 623: a BMC answers an RMCP ping and leaks its hashes
+    if run.ipmi and not any(s.proto == "udp" and s.port == 623 for s in h.services):
+        from .discovery import ipmi
+        run.doing(h.ip, "IPMI")
+        svc = ipmi.to_service(h.ip, ipmi.probe(h.ip))
+        if svc:
+            run.say(f"[i] {h.ip} udp/623 IPMI answered the RMCP ping")
+            h.services.append(svc)
+        run.used.add("ipmi-check")
+    lap("ipmi")
     # stage 1d — Samba that -sV only ranged ("3.X - 4.X"): smb-os-discovery
     # (safe) names the exact version; a saved scan may already carry it
     smbs = [s for s in h.services if nmap.samba_range(s)]
@@ -486,8 +497,16 @@ def _analyse_host(h, run: _Run) -> None:
             if port.strip().isdigit() and s_.port == int(port):
                 _apps.add_app(s_, " ".join(toks), ver, "operator --app")
 
-    # stage 2 — active fingerprint
+    # stage 2 — active fingerprint. First, a port nmap only named from its
+    # port table gets one GET: if it answers HTTP it is a web port too
     if run.fp:
+        maybe = [s for s in services if not web.is_web(s) and s.proto == "tcp" and not s.product and s.state == "open"]
+        if maybe:
+            run.doing(h.ip, f"HTTP check on {len(maybe)} unnamed")
+            was = {s.port: (s.name or "unknown") for s in maybe}
+            for s_, hit in zip(maybe, run.svc_pool.map(web.probe_http, maybe)):
+                if hit:
+                    run.say(f"[i] {h.ip}:{s_.port} answers HTTP (nmap called it '{was[s_.port]}')")
         webs = [s for s in services if web.is_web(s)]
         if webs:
             run.doing(h.ip, f"fingerprinting {len(webs)} web")

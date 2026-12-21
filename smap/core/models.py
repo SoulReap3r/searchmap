@@ -7,17 +7,8 @@ from enum import Enum
 from typing import Optional
 
 
-# Switch for the 2026-12-03 "unverified + KEV + exploit joins the top tier"
-# rule, so tools/eval_corpus.py can measure the ranking with and without it.
-# Candidates measured by tools/eval_corpus.py (see the table in its docstring):
-EXPLOIT_KIND_WEIGHT = True    # exploit on disk / msf module +4, reference link only +2
-DEMOTE_CONDITIONAL = True     # 'likely' + advisory names a precondition + no usable exploit -> tier 1
-MSF_RANK_BONUS = True         # an 'excellent'-ranked Metasploit exploit module +2
-DEMOTE_LOCAL = True           # confirmed/likely but needs a shell already (AV:L/AV:P) -> tier 1
-PROMOTE_EXPLOIT_LEADS = True  # unverified, unauth network RCE-class, exploit on disk or msf module -> tier 0
-PROMOTE_GO_FIRST = True       # a !! (go_first) finding ranks above every other tier
-PROMOTE_NEEDS_FEW = True      # PROMOTE_EXPLOIT_LEADS only when the product has few unverified candidates
-DEMOTE_NEEDS_LOGIN = True     # needs a login + nothing to run -> out of the top tier
+# A finding whose unverified candidates on one port outnumber this is one of
+# a crowd (88 version-unknown Tomcat CVEs), not a lead; see CveFinding.pool.
 LEAD_POOL_MAX = 5
 
 _CONDITION = re.compile(
@@ -64,6 +55,9 @@ _CWE_IMPACT = [
     ({"CWE-287", "CWE-288", "CWE-290", "CWE-294", "CWE-302", "CWE-305", "CWE-306", "CWE-307",
       "CWE-308", "CWE-384", "CWE-521", "CWE-798", "CWE-1390", "CWE-1391"}, "auth bypass"),
     ({"CWE-22", "CWE-23", "CWE-36", "CWE-73", "CWE-610", "CWE-611", "CWE-918"}, "file read"),
+    # credentials handed out: a password hash to anyone who asks (IPMI RAKP),
+    # plaintext passwords stored or sent in the clear - a login is a way in
+    ({"CWE-522", "CWE-256", "CWE-257", "CWE-260", "CWE-261", "CWE-523", "CWE-549", "CWE-916"}, "creds"),
     ({"CWE-269", "CWE-250", "CWE-266", "CWE-267", "CWE-268", "CWE-270", "CWE-271", "CWE-272",
       "CWE-273", "CWE-274", "CWE-276", "CWE-281", "CWE-59", "CWE-61", "CWE-732"}, "privesc"),
     ({"CWE-79", "CWE-80"}, "XSS"),
@@ -88,6 +82,8 @@ _DESC_IMPACT = [
     (r"sql injection", "SQLi"),
     (r"(?:directory|path) traversal|arbitrary file (?:read|disclosure)|local file inclusion", "file read"),
     (r"arbitrary file upload|unrestricted (?:file )?upload", "upload"),
+    (r"password hash|obtain (?:the |a |an )?(?:plaintext |cleartext |encrypted |hashed )?(?:passwords?|credentials?)|"
+     r"(?:passwords?|credentials?) (?:disclosure|leak|exposure)|retrieve [^.]{0,50}(?:password|hash)|dump [^.]{0,30}hash", "creds"),
     (r"escalat\w+ privileges?|privilege escalation|gain (?:root|SYSTEM|administrator)", "privesc"),
     (r"cross[- ]site scripting|\bXSS\b", "XSS"),
     (r"denial of service|\bDoS\b|crash|infinite loop|resource (?:consumption|exhaustion)", "DoS"),
@@ -134,6 +130,8 @@ def _impact_word(cwes, c, i, a, scope_dos, description) -> str:
         # read, not a way in: Webmin CVE-2012-2983 "does not perform an
         # authorization check ... read arbitrary files" was ranked !! #1
         if word == "auth bypass" and i == "N" and a == "N" and c in ("L", "P", "H"):
+            if re.search(_DESC_IMPACT[6][0], description or "", re.I):
+                return "creds"          # what it reads is a password or its hash (IPMI RAKP)
             return "file read" if re.search(r"\bfiles?\b|read arbitrary|traversal",
                                             description or "", re.I) else "info leak"
         # A traversal that can WRITE (I:H) is a file write, and a file write
@@ -244,6 +242,10 @@ class CveFinding:
     no_auth_any: bool = False
     # the description pins an OS the host is not running (set by the engine)
     wrong_os: bool = False
+    # which engine pass produced it ('nvd', 'grype', 'app', 'port', 'title',
+    # 'addon', 'nse', 'smb-os', 'guess'): tools/eval_corpus.py counts hits per
+    # pass so a rule that never fires on blind data can be seen and removed
+    made_by: str = ""
 
     @property
     def client_side(self) -> bool:
@@ -276,7 +278,7 @@ class CveFinding:
         if self.cvss_severity in ("CRITICAL", "HIGH") or (self.cvss_score or 0.0) >= 7.0:
             return True
         return (any(e.runnable for e in self.exploits)
-                and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read"))
+                and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read", "creds"))
 
     @property
     def is_dos(self) -> bool:
@@ -297,14 +299,14 @@ class CveFinding:
             s += 5.0
         usable = any(e.runnable for e in self.exploits)
         counted = [e for e in self.exploits if e.scored]
-        if usable or (counted and not EXPLOIT_KIND_WEIGHT):
+        if usable:
             s += 4.0
         elif counted:
             s += 2.0                             # a link to a write-up, nothing to run
         # Metasploit ranks a module 'excellent' when it is reliable and cannot
         # crash the service (command injection, not memory corruption). That is
         # the upstream maintainers' judgement of which exploit actually works.
-        if MSF_RANK_BONUS and any(e.is_metasploit and e.verified and e.path.startswith("exploit")
+        if any(e.is_metasploit and e.verified and e.path.startswith("exploit")
                                   for e in self.exploits):
             s += 2.0
         s += 0.6 * (self.cvss_score or 0.0)     # impact dominates (9.8 -> +5.9)
@@ -315,7 +317,7 @@ class CveFinding:
         """Everything we can know from a scan lines up: the version is inside
         the affected range (or an nmap script tested it), it needs no login
         and no user to click, it gives access, and a ready exploit exists.
-        It ranks first (PROMOTE_GO_FIRST) and is marked !!. It is not a
+        It ranks first (tier -1) and is marked !!. It is not a
         guarantee: patches, config and firewalls are not in a banner."""
         v = self.cvss_vector or ""
         return (self.confidence == Confidence.CONFIRMED and not self.weak and not self.is_dos
@@ -329,71 +331,46 @@ class CveFinding:
 
     @property
     def priority(self) -> tuple:
-        """Sort key (ascending = most important first). Tier keeps uncertain
-        findings below likely ones; within a tier, rank by actionability."""
-        # RANKING CHANGE 2026-11-29 (revertable): POSSIBLE is split in two.
-        # A finding whose NVD range is a bare wildcard ("all versions") used to
-        # sit in the same tier as one whose range is real but could not be
-        # compared against a build number. On a ManageEngine 14710 the wildcard
-        # 9.8s then filled rows 2-8 above everything useful. Wildcards now sink
-        # one tier. To revert: drop the `weak` branch and restore
-        # POSSIBLE: 1, UNKNOWN: 2, NOT_APPLICABLE: 3.
+        """Sort key (ascending = most important first): (tier, -actionability).
+
+        Tier table, every row measured on tools/eval_corpus.py before it
+        stayed (the README's ranking notes carry the dates and the boxes):
+
+          -1  go_first: confirmed, unauth network, access impact, a module or
+              KEV entry - the !! row ranks above everything
+           0  CONFIRMED / PROBABLE, and POSSIBLE leads that look like the
+              classic foothold: unauth network RCE-class with something to run
+              and few sibling candidates (pool <= LEAD_POOL_MAX)
+           1  POSSIBLE (a real range that could not be compared), and the top
+              tier's demotions: needs a shell first (AV:L/P), needs a login
+              with nothing to run, or PROBABLE on a stated precondition
+           2  weak POSSIBLE (bare wildcard range, or a range below the build's major)
+           3  UNKNOWN, and any pure denial of service whatever its match
+           4  NOT_APPLICABLE
+        """
         if self.confidence == Confidence.POSSIBLE:
             tier = 2 if self.weak else 1
         else:
             tier = {"CONFIRMED": 0, "PROBABLE": 0,
                     "UNKNOWN": 3, "NOT_APPLICABLE": 4}[self.confidence.value]
-        # RANKING CHANGE 2026-12-03 (revertable): a pure denial-of-service
-        # sinks to the UNKNOWN tier whatever its match. nginx 1.16.1 put the
-        # HTTP/2 Rapid Reset DoS (CVSS 7.5, EPSS 100%, 3 exploits) at #1 on
-        # the attack surface; it cannot give a shell and DoS is off-limits on
-        # the exam. To revert: delete the two lines below.
-        # RANKING CHANGE 2026-12-03 (revertable): an unverified match joins the
-        # top tier when there is hard evidence the bug is used: it is on the
-        # KEV list AND an exploit is on disk or a Metasploit module exists.
-        # Without this a known-exploited RCE on a service that hides its
-        # version sits below every versioned finding. Revert: delete this if.
         usable = any(e.runnable for e in self.exploits)
         v = self.cvss_vector or ""
-        # RANKING CHANGE 2026-12-03 (revertable, measured): a one-ended range
-        # matches every older version, so 'likely' plus a stated precondition
-        # and nothing to run is a weak lead (OpenSSH "when musl libc is used
-        # without PAM" topped 9 of 19 corpus boxes). It drops a tier.
-        # RANKING CHANGE 2026-12-03 (revertable, measured): a bug that needs a
-        # shell first is not a way in, so it ranks with the leads, not above them.
-        if DEMOTE_LOCAL and tier == 0 and re.search(r"AV:[LP]", v):
-            tier = 1
-        # RANKING CHANGE 2026-12-18 (revertable, measured): the attack surface
-        # is about getting in. A bug that needs a login (PR:L/H, Au:S/M) and has
-        # nothing to run (scp command injection, CVE-2020-15778 on a lab box)
-        # is not a way in; it ranks with the leads, not above them.
-        if (DEMOTE_NEEDS_LOGIN and tier == 0 and not usable and not self.no_auth_any
-                and re.search(r"PR:[LH]|Au:[SM]", v)):
-            tier = 1
-        if (DEMOTE_CONDITIONAL and tier == 0 and self.confidence == Confidence.PROBABLE
-                and not usable and _CONDITION.search(self.description or "")):
-            tier = 1
-        # RANKING CHANGE 2026-12-03 (revertable, measured): the classic
-        # foothold - unauthenticated, network, access impact, exploit on disk
-        # or a module - is top tier even when the version could not be read.
-        if (PROMOTE_EXPLOIT_LEADS and tier == 1 and self.confidence == Confidence.POSSIBLE
-                and not self.weak and usable
-                # RANKING CHANGE 2026-12-18 (revertable, measured): on the real
-                # Metasploitable 2 scan 88 unverified Tomcat CVEs filled the top
-                # tier and pushed the distccd and UnrealIRCd backdoors out of it
-                and not (PROMOTE_NEEDS_FEW and self.pool > LEAD_POOL_MAX)
+        if tier == 0 and re.search(r"AV:[LP]", v):
+            tier = 1                       # needs a shell already: not a way in
+        if tier == 0 and not usable and not self.no_auth_any and re.search(r"PR:[LH]|Au:[SM]", v):
+            tier = 1                       # needs a login and there is nothing to run
+        if tier == 0 and self.confidence == Confidence.PROBABLE and not usable and _CONDITION.search(self.description or ""):
+            tier = 1                       # one-ended range plus a stated precondition
+        if (tier == 1 and self.confidence == Confidence.POSSIBLE and not self.weak and usable
+                and self.pool <= LEAD_POOL_MAX
                 and (("AV:N" in v and ("PR:N" in v or "Au:N" in v)) or self.no_auth_any
                      # a CVE-less Exploit-DB row has no vector: its title says 'remote'
                      or (self.cve_id.startswith("EDB-") and re.search(r"remote|unauth", self.description, re.I)))
-                and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read")):
-            tier = 0
+                and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read", "creds")):
+            tier = 0                       # the classic foothold, version unread
         if self.is_dos:
             tier = max(tier, 3)
-        # RANKING CHANGE 2026-12-18 (revertable, measured): the row marked !!
-        # "go here first" sat at #6 on a real 30-service Metasploitable 2 scan,
-        # under unverified leads that PROMOTE_EXPLOIT_LEADS lifts into tier 0.
-        # A marker that says go here first must rank first.
-        if PROMOTE_GO_FIRST and tier == 0 and self.go_first:
+        if tier == 0 and self.go_first:
             tier = -1
         return (tier, -self.actionability)
 
@@ -456,6 +433,13 @@ class Service:
     # when no banner named one. Read by osv.not_affected.
     distro_family: str = ""
     distro_releases: list = field(default_factory=list)
+    # how nmap chose the name: 'probed' (a probe matched) or 'table' (the
+    # port number alone - 'ppp' for 3000); searchmap's own HTTP probe writes
+    # 'searchmap http probe' when such a port turns out to speak HTTP
+    named_by: str = ""
+    # products whose login surface was looked for and is not there (a Tomcat
+    # with no manager app): their default logins have nowhere to go
+    no_login: list = field(default_factory=list)
     # what an unidentified service answered (nmap's servicefp), readable, and the probe that got it
     reply: str = ""
     reply_probe: str = ""

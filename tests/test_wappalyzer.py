@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from smap.intelligence import cves as _cves
 from smap.core.models import Service
 from smap.fingerprint import wappalyzer, web
 
@@ -93,7 +94,7 @@ def test_app_cpe_skips_name_guessing(monkeypatch):
     def fake_discover(product, version, **kw):
         seen["cpe"] = kw.get("resolved")
         return [], kw.get("resolved")
-    monkeypatch.setattr(engine, "discover_cves", fake_discover)
+    monkeypatch.setattr(_cves, "discover_cves", fake_discover)
     monkeypatch.setattr(nvd, "resolve_app_cpe", lambda *a, **k: pytest.fail("name guessed"))
     monkeypatch.setattr(engine.exploitdb, "available", lambda: False)
     s = Service(host_ip="10.0.0.1", port=80, proto="tcp", name="http", product="Apache httpd")

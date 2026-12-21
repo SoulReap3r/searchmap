@@ -460,6 +460,7 @@ def ingest(path: str) -> list[Host]:
                 tunnel=(s.get("tunnel", "") if s is not None else ""),
                 host_ip=ip,
                 state=st,
+                named_by=(s.get("method", "") if s is not None else ""),
             )
             if maybe_snmp:
                 svc.name = svc.name or "snmp"

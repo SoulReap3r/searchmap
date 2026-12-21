@@ -3,6 +3,7 @@ version a banner hides guessed from the distro release, and the nmap scripts
 that collect both."""
 import os
 
+from smap.intelligence import cves as _cves
 from smap.core.models import Confidence, CveFinding, Host, Service
 from smap.discovery import nmap, ntlm
 from smap.intelligence import distro, engine
@@ -70,12 +71,12 @@ def test_smb_build_lead_reads_the_version_field():
     # SMBGhost keys off 18362/18363: from an NTLM answer the build is in the version
     svc = Service(port=445, name="microsoft-ds", product="Microsoft Windows 10 1903", version="10.0.18362")
     builds = []
-    orig = engine._lead_finding
-    engine._lead_finding = lambda cid, *a, **k: builds.append(cid) or None
+    orig = _cves._lead_finding
+    _cves._lead_finding = lambda cid, *a, **k: builds.append(cid) or None
     try:
         engine._smb_os_leads(svc, offline=True)
     finally:
-        engine._lead_finding = orig
+        _cves._lead_finding = orig
     assert builds == ["CVE-2020-0796"]
 
 
@@ -159,7 +160,7 @@ def test_a_guess_promotes_matching_cves_and_drops_none(monkeypatch):
         assert version == "2.2.33.2" and kw.get("include_not_applicable")
         return [CveFinding(cve_id="CVE-A", confidence=Confidence.CONFIRMED, evidence=["in range 2.2.0-2.2.36"]),
                 CveFinding(cve_id="CVE-B", confidence=Confidence.NOT_APPLICABLE)], None
-    monkeypatch.setattr(engine, "discover_cves", fake)
+    monkeypatch.setattr(_cves, "discover_cves", fake)
     engine._promote_by_guess(svc, offline=True, resolved=None)
     assert [f.cve_id for f in svc.findings] == ["CVE-A", "CVE-B"]      # B stays
     assert a.confidence == Confidence.PROBABLE                          # capped below confirmed
@@ -275,7 +276,7 @@ def test_exploit_for_the_product_with_an_add_on_is_a_lead_that_says_what_to_chec
     other = ExploitRef(title="Sendmail 8.12.8 - Prescan Remote Buffer Overflow", source="Exploit-DB", edb_id="1")
     monkeypatch.setattr(engine.exploitdb, "available", lambda: True)
     monkeypatch.setattr(engine.exploitdb, "by_query", lambda q: [edb, other])
-    monkeypatch.setattr(engine, "_lead_finding",
+    monkeypatch.setattr(_cves, "_lead_finding",
                         lambda cid, comp, **kw: CveFinding(cve_id=cid, confidence=Confidence.POSSIBLE,
                                                            component=comp, evidence=[kw["evidence"]]))
     engine._addon_title_leads(svc, offline=True)

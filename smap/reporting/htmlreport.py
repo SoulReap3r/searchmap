@@ -62,7 +62,7 @@ navigator.clipboard&&navigator.clipboard.writeText(c.textContent).then(function(
 c.classList.add('ok');setTimeout(function(){c.classList.remove('ok')},900)})});
 """
 
-_HI = {"RCE", "upload", "SQLi", "auth bypass", "privesc"}
+_HI = {"RCE", "upload", "SQLi", "auth bypass", "privesc", "creds"}
 _MID = {"file read", "RCE?", "crash/RCE?"}
 
 

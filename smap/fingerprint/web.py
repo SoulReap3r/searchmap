@@ -30,6 +30,39 @@ def is_web(svc: Service) -> bool:
             or (getattr(svc, "reply", "") or "").startswith("HTTP/"))
 
 
+# protocols nmap names from a matched probe that never carry HTTP: not worth a GET
+_NOT_HTTP = {"ssh", "ftp", "smtp", "pop3", "imap", "domain", "dns", "telnet", "msrpc", "netbios-ssn",
+             "microsoft-ds", "ms-sql-s", "mysql", "postgresql", "oracle-tns", "rdp", "ms-wbt-server", "vnc",
+             "ldap", "kerberos-sec", "kpasswd5", "smtps", "imaps", "pop3s", "nfs", "rpcbind", "mountd",
+             "ssl/ldap", "ldapssl", "ntp", "snmp", "tftp", "irc", "sip", "x11", "distccd", "java-rmi",
+             "ajp13", "redis", "memcached", "mongodb", "amqp", "svn", "exec", "login", "shell", "ingreslock"}
+
+
+def probe_http(svc: Service, timeout: float = 3.0) -> bool:
+    """nmap named this port from its port table ('ppp' for 3000, 'unknown'),
+    not from anything it answered. One GET, http then https, says whether it
+    speaks HTTP; if it does, it is a web port from here on and gets the full
+    fingerprint (Grafana on 3000 was never fetched while it was 'ppp')."""
+    if is_web(svc) or svc.proto != "tcp" or svc.product or svc.state != "open":
+        return False
+    n = svc.name.lower()
+    if svc.named_by == "probed" and n not in ("", "unknown"):
+        return False                       # nmap matched a real protocol
+    if n in _NOT_HTTP:
+        return False
+    for scheme in ("http", "https"):
+        h, b, c = _http_get(f"{scheme}://{svc.host_ip}:{svc.port}/", timeout=timeout)
+        if c:
+            if scheme == "https":
+                svc.tunnel = "ssl"
+            was = svc.name or "unknown"
+            svc.name, svc.named_by = "http", "searchmap http probe"
+            svc.notes.append(f"answers HTTP ({scheme}, status {c}); nmap called it '{was}' from its port "
+                             f"table, so it is read as a web port")
+            return True
+    return False
+
+
 def is_tls(svc: Service) -> bool:
     n = svc.name.lower()
     return svc.tunnel == "ssl" or "https" in n or "ssl" in n or svc.port in (443, 8443, 8081)
@@ -46,7 +79,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _http_get(url: str, host: str = ""):
+def _http_get(url: str, host: str = "", timeout: float = 0):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -56,7 +89,7 @@ def _http_get(url: str, host: str = ""):
         headers["Host"] = host
     req = urllib.request.Request(url, headers=headers)
     try:
-        with opener.open(req, timeout=TIMEOUT) as r:
+        with opener.open(req, timeout=timeout or TIMEOUT) as r:
             return _headers(r.headers), r.read(65536), r.status
     except urllib.error.HTTPError as e:
         try:
@@ -332,7 +365,133 @@ _ERROR_SIGS = [
     (r"WildFly[ /](\d+(?:\.\d+)+)", "WildFly"),
     (r"Microsoft-IIS/(\d+\.\d+)", "Microsoft IIS"),
     (r"Whitelabel Error Page", "Spring Boot"),
+    # a REST API's JSON 404: {"timestamp":...,"status":404,"error":"Not Found","path":"/..."}
+    (r'\{(?=[^}]*"status"\s*:\s*404)(?=[^}]*"error"\s*:\s*"Not Found")(?=[^}]*"path"\s*:)', "Spring Boot"),
 ]
+
+
+# Spring Boot's management endpoints and what each gives when it is exposed
+_ACTUATOR_MEANS = {
+    "env": "configuration with credentials (curl -s URL/env | grep -iE 'pass|secret|key')",
+    "heapdump": "a JVM heap dump with live credentials and tokens in it (download it, run strings)",
+    "jolokia": "JMX over HTTP, code execution through MBeans",
+    "gateway": "Spring Cloud Gateway routes: SpEL code execution (CVE-2022-22947)",
+    "mappings": "every route the app serves, hidden ones included",
+    "configprops": "configuration properties with secrets",
+    "logfile": "the application log",
+    "threaddump": "thread dump",
+    "beans": "the wiring of the app",
+    "sessions": "live sessions",
+    "shutdown": "stops the app (do not call it)",
+}
+
+
+def actuator(svc: Service, get) -> list[str]:
+    """A Spring Boot app: are its management endpoints open? /actuator (2.x)
+    lists them; 1.x has them at the root (/env, /health). Returns what is
+    exposed, worst first, and writes the operator's note."""
+    names = " ".join([svc.product or ""] + [a["product"] for a in svc.apps]).lower()
+    if "spring" not in names:
+        return []
+    found: list[str] = []
+    h, body, code = get("/actuator")
+    text = body[:20000].decode("latin-1", "replace") if body else ""
+    if code == 200 and '"_links"' in text:
+        found = [n for n in re.findall(r'"([a-z][a-z0-9-]{1,30})"\s*:\s*\{\s*"href"', text)
+                 if n not in ("self",)]
+    if not found:
+        for p in ("/env", "/actuator/env"):          # 1.x root layout, or a list that is hidden
+            h, b, c = get(p)
+            if c == 200 and b and re.search(r'"(?:systemProperties|propertySources|activeProfiles)"', b[:4000].decode("latin-1", "replace")):
+                found = ["env"]
+                break
+    if not found:
+        return []
+    order = list(_ACTUATOR_MEANS)
+    found = sorted(set(found), key=lambda n: order.index(n) if n in order else len(order))
+    serious = [n for n in found if n in ("env", "heapdump", "jolokia", "gateway", "configprops")]
+    root = "/actuator" if code == 200 and '"_links"' in text else ""
+    lines = [f"{n}: {_ACTUATOR_MEANS[n]}" for n in found if n in _ACTUATOR_MEANS]
+    note = (f"Spring Boot Actuator is exposed at {_url(svc)}{root or ''} ({', '.join(found[:12])}). "
+            + ("Way in: " + "; ".join(f"{root}/{n} gives {_ACTUATOR_MEANS[n]}" for n in serious[:3])
+               if serious else "nothing that leaks secrets is listed; read mappings and health anyway"))
+    if note not in svc.notes:
+        svc.notes.append(note)
+    svc.fingerprints.append({"source": "actuator", "url": _url(svc) + (root or "/env"), "exposed": found})
+    return lines
+
+
+def login_surface(svc: Service, get) -> list[str]:
+    """Products whose default logins live on an optional admin app: is it
+    there? A Tomcat with no manager (Spring Boot's embedded one) gets no
+    tomcat:s3cret row; one that answers 401 at /manager/html gets a note
+    saying exactly where to try the defaults."""
+    from ..intelligence import creds
+    names = [svc.product or ""] + [a["product"] for a in svc.apps if not a.get("client")]
+    out = []
+    for key, paths in creds.LOGIN_SURFACE.items():
+        if not any(key in n.lower() for n in names):
+            continue
+        where = []
+        for p in paths:
+            h, b, c = get(p)
+            if c and c != 404:
+                where.append(f"{p} ({c})")
+        if where:
+            out.append(f"{key}: login at {', '.join(where)}")
+            note = f"{key.title()} admin login answers at {', '.join(where)}: try the default logins below there"
+        else:
+            svc.no_login.append(key)
+            out.append(f"{key}: no login surface ({', '.join(paths)} are 404)")
+            note = (f"no {key.title()} admin app here ({' and '.join(paths)} are 404): the usual default "
+                    f"logins have nowhere to go - an embedded {key.title()} under a Java app, look at the app itself")
+        if note not in svc.notes:
+            svc.notes.append(note)
+    return out
+
+
+# a plugin's own script or stylesheet on the page: the slug names it and
+# ?ver= is usually its version (WordPress appends its own when a plugin
+# gives none, so a version equal to WordPress's is not the plugin's)
+_WP_PLUGIN = re.compile(r"/wp-content/plugins/([a-z0-9][a-z0-9_-]{2,60})/(?:[^\"'\s<>?]*\?ver=(\d+(?:\.\d+)+))?", re.I)
+_STABLE_TAG = re.compile(r"(?im)^\s*stable tag:\s*v?(\d+(?:\.\d+)+)")
+_WP_CORE = re.compile(r"(?i)wordpress(?:\.org/\?v=|[ /])(\d+(?:\.\d+)+)")
+
+
+def wp_plugins(text: str) -> list[tuple[str, str]]:
+    """(slug, version) for every plugin the HTML mentions, in page order, one
+    entry per slug; the version is its own ?ver= when it has one, else ''."""
+    core = set(_WP_CORE.findall(text))
+    out: dict = {}
+    for slug, ver in _WP_PLUGIN.findall(text):
+        slug = slug.lower()
+        if ver in core:
+            ver = ""
+        if slug not in out or (ver and not out[slug]):
+            out[slug] = ver
+    return list(out.items())
+
+
+def wp_plugin_readmes(svc: Service, get) -> list[str]:
+    """A plugin the page named without a version: its readme.txt states one
+    ('Stable tag: 1.0.10'), the file wpscan reads. One request per plugin."""
+    from . import apps
+    out = []
+    for a in svc.apps:
+        m = re.search(r"\(/wp-content/plugins/([a-z0-9_-]+)/\)", a.get("source", ""))
+        if not m or a.get("version"):
+            continue
+        base = next((p for p in re.findall(r"(/[\w./-]*?)/wp-content/", " ".join(svc.notes)) if p), "")
+        for root in dict.fromkeys([base, ""]):
+            h, b, c = get(f"{root}/wp-content/plugins/{m.group(1)}/readme.txt")
+            tag = _STABLE_TAG.search(b[:4000].decode("latin-1", "replace")) if c == 200 and b else None
+            if tag:
+                a["version"], a["source"] = tag.group(1), a["source"] + " + readme.txt"
+                out.append(f"{a['product']} {tag.group(1)} ({m.group(1)}/readme.txt)")
+                break
+        if len(out) >= 4:
+            break
+    return out
 
 
 def error_page(svc: Service, get) -> list[str]:
@@ -437,6 +596,10 @@ def read_page(svc: Service, headers: dict, body: bytes, where: str = "") -> tupl
     n, v = powered_by(page)
     if n:
         apps.add_app(svc, n, v, f"page footer{where}")
+    if "/wp-content/" in text:
+        for slug, ver in wp_plugins(text)[:6]:
+            apps.add_app(svc, slug.replace("-", " ").replace("_", " "), ver,
+                         f"WordPress plugin path on the page{where} (/wp-content/plugins/{slug}/)")
     for a in svc.apps:
         if not a["version"] and not a.get("client"):
             v = version_near(page, a["product"])
@@ -551,6 +714,14 @@ def fingerprint(svc: Service) -> None:
     wappalyze(svc, hdrs, body, url)
     if second:
         wappalyze(svc, second[0], second[1], url)
+    # the pages the landing page itself links to, on this site
+    for p in linked_paths(text, url):
+        lh, lb, lc = get(p)
+        if lc != 200 or not lb:
+            continue
+        t_, _ = read_page(svc, lh, lb, f" at {p} (linked from /)")
+        wappalyze(svc, lh, lb, base + p)
+        svc.fingerprints.append({k: v for k, v in {"source": "linked page", "url": base + p, "title": t_}.items() if v})
 
     # robots.txt: changelog/version files give a version, directories are read
     # like pages (Writeup keeps CMS Made Simple under /writeup/)
@@ -586,6 +757,15 @@ def fingerprint(svc: Service) -> None:
     # an app only whatweb named still gets its version URL asked)
     for line in version_endpoints(svc, get, body):
         svc.fingerprints.append({"source": "version endpoint", "line": line})
+    # a WordPress plugin named on the page without a version: its readme says
+    for line in wp_plugin_readmes(svc, get):
+        svc.fingerprints.append({"source": "plugin readme", "line": line})
+    # is the admin app the default logins belong to actually deployed?
+    for line in login_surface(svc, get):
+        svc.fingerprints.append({"source": "login surface", "line": line})
+    # a Spring Boot app: open management endpoints are the way in
+    for line in actuator(svc, get):
+        svc.fingerprints.append({"source": "actuator", "line": line})
     wordpress_note(svc)
 
 
@@ -619,6 +799,31 @@ def wappalyze(svc: Service, headers: dict, body: bytes, url: str) -> None:
             app["cpe"] = t["cpe"]
         svc.fingerprints.append({k: v for k, v in {"source": "wappalyzer", "tech": name,
                                                     "version": ver}.items() if v})
+
+
+_STATIC = re.compile(r"\.(?:css|js|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|pdf|zip|gz|mp4|mp3|xml|json|txt|map)(?:$|\?)", re.I)
+_UNSAFE = re.compile(r"(?i)logout|log-out|signout|sign-out|delete|remove|destroy|shutdown|reset")
+
+
+def linked_paths(html: str, url: str, limit: int = 5) -> list[str]:
+    """Paths the landing page links to on this same site, in page order,
+    shortest first: the nav of a CMS front end (/events/ with the booking
+    plugin, /blog/ with the engine). Static files, anchors, other hosts and
+    anything that looks like an action are left out."""
+    u = urllib.parse.urlsplit(url)
+    here = (u.hostname or "").lower()
+    seen, out = {u.path or "/"}, []
+    for href in re.findall(r"""<a\s[^>]*?href\s*=\s*['"]([^'"#?]{1,200})""", html, re.I):
+        t = urllib.parse.urlsplit(urllib.parse.urljoin(url, href.strip()))
+        if t.scheme not in ("http", "https", "") or (t.hostname and t.hostname.lower() != here):
+            continue
+        path = t.path or "/"
+        if path in seen or _STATIC.search(path) or _UNSAFE.search(path) or path.count("/") > 3:
+            continue
+        seen.add(path)
+        out.append(path)
+    out.sort(key=len)
+    return out[:limit]
 
 
 def _domain(host: str) -> str:

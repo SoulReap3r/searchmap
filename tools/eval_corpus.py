@@ -19,6 +19,7 @@ finding exists but the default view filters it; 'not found' means searchmap
 never produced it. Boxes with expect=None have no CVE foothold: they are there
 to see what gets promoted when nothing should be.
 """
+import collections
 import copy
 import os
 import re
@@ -431,6 +432,10 @@ if "--with-b7" in sys.argv:
 # URLs, error pages); each box carries visible= (banner/page/brute/manual),
 # set blind by its builder, so the summary can say how the tool does on
 # the footholds a scan can see versus those it cannot.
+if "--with-b9" in sys.argv:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from corpus_b9 import BOXES_B9                               # noqa: E402
+    BOXES = BOXES + BOXES_B9
 if "--with-b8" in sys.argv:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from corpus_b8 import BOXES_B8                               # noqa: E402
@@ -483,11 +488,17 @@ def attack_surface(services):
     return uniq
 
 
+def names(f, cves):
+    """The row is the expected answer: its id, or an expected EDB id among
+    the exploits the row shows (an exploit whose CVEs the row is keyed by)."""
+    return f.cve_id in cves or any(f"EDB-{e.edb_id}" in cves for e in f.exploits)
+
+
 def rank_of(surface, all_findings, cves):
     for n, (_, f) in enumerate(surface, 1):
-        if f.cve_id in cves:
+        if names(f, cves):
             return n, f
-    hit = next((f for f in all_findings if f.cve_id in cves), None)
+    hit = next((f for f in all_findings if names(f, cves)), None)
     return ("absent" if hit else "not found"), hit
 
 
@@ -498,6 +509,9 @@ def main():
     only = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")), "")
     offline = "--offline" in sys.argv
     checks_out = []
+    # findings produced per engine pass, [blind boxes, tuned boxes]
+    fired: dict = collections.defaultdict(lambda: [0, 0])
+    blind = lambda n: n.startswith(("B5", "B6", "B7", "B8", "B9", "H ", "R ", "L "))
     for box in BOXES:
         name, expect, svcs = box[:3]
         check = box[3] if len(box) > 3 else {}
@@ -533,31 +547,27 @@ def main():
         if check:
             checks_out.append((name, score_checks(services, check)))
         allf = [f for s in services for f in s.findings]
-        res = {}
-        for flag in (True, False):
-            # "off" = the ranking as it stood before the measured rules
-            models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = models.PROMOTE_GO_FIRST = models.PROMOTE_NEEDS_FEW = models.DEMOTE_NEEDS_LOGIN = flag
-            surf = attack_surface(services)
-            res[flag] = (rank_of(surface=surf, all_findings=allf, cves=expect or []), surf[:3], len(surf))
-        models.EXPLOIT_KIND_WEIGHT = models.DEMOTE_CONDITIONAL = models.PROMOTE_EXPLOIT_LEADS = models.DEMOTE_LOCAL = models.MSF_RANK_BONUS = models.PROMOTE_GO_FIRST = models.PROMOTE_NEEDS_FEW = models.DEMOTE_NEEDS_LOGIN = True
-        (r_on, f), top, n = res[True]
-        (r_off, _), top_off, _ = res[False]
+        surf = attack_surface(services)
+        (r_on, f), top, n = rank_of(surface=surf, all_findings=allf, cves=expect or []), surf[:3], len(surf)
+        made = f.made_by if f is not None else ""
         why = ""
         if f is not None:
             why = f"{f.confidence.word_for(f.weak)}, {f.impact}, kev={'y' if f.kev else 'n'}, exp={len(f.exploits)}"
-        rows.append((name, expect, r_on, r_off, n, why, top, top_off, check.get("visible", "")))
+        rows.append((name, expect, r_on, made, n, why, top, check.get("visible", "")))
+        for fd in allf:
+            fired[fd.made_by or "?"][0 if blind(name) else 1] += 1
         print(f".", end="", flush=True, file=sys.stderr)
     print(file=sys.stderr)
-    print(f"{'box':48} {'expected':16} {'rank':>9} {'rules off':>9} {'of':>4}  detail")
-    for name, expect, r_on, r_off, n, why, top, top_off, _vis in rows:
+    print(f"{'box':48} {'expected':16} {'rank':>9} {'pass':>7} {'of':>4}  detail")
+    for name, expect, r_on, made, n, why, top, _vis in rows:
         exp = (expect or ["(none)"])[0]
-        print(f"{name:48} {exp:16} {str(r_on) if expect else '-':>9} {str(r_off) if expect else '-':>9} {n:>4}  {why}")
+        print(f"{name:48} {exp:16} {str(r_on) if expect else '-':>9} {made if expect else '-':>7} {n:>4}  {why}")
         if show_tops or not expect:
             for k, (s, f) in enumerate(top, 1):
                 print(f"      top{k}: {s.port:<6}{f.cve_id:16} {f.confidence.word_for(f.weak):10} {f.impact:11} "
                       f"cvss {f.cvss_score} kev={'y' if f.kev else 'n'} exp={len(f.exploits)}"
                       f"{' [' + f.component + ']' if f.component else ''}")
-    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "B5", "B6", "B7", "B8", "H ", "R ", "L "))),
+    for label, pick in (("batch 1 (rules were tuned on these)", lambda n: not n.startswith(("B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "H ", "R ", "L "))),
                         ("batch 2 (added after)", lambda n: n.startswith("B2")),
                         ("batch 3 (added after)", lambda n: n.startswith("B3")),
                         ("batch 4 (added after)", lambda n: n.startswith("B4")),
@@ -565,6 +575,7 @@ def main():
                         ("batch 6 (hold-out: scored once, after the batch 5 fixes)", lambda n: n.startswith("B6")),
                         ("batch 7 (hold-out: scored once, after the batch 6 fixes)", lambda n: n.startswith("B7")),
                         ("batch 8 (hold-out: scored once, after the version tricks)", lambda n: n.startswith("B8")),
+                        ("batch 9 (hold-out: scored once, after the V2 round)", lambda n: n.startswith("B9")),
                         ("your lab scans (local, real XML)", lambda n: n.startswith("L ")),
                         ("header boxes", lambda n: n.startswith("H ")),
                         ("real scans", lambda n: n.startswith("R "))):
@@ -573,28 +584,38 @@ def main():
             continue
         top1 = sum(1 for r in scored if r[2] == 1)
         top3 = sum(1 for r in scored if isinstance(r[2], int) and r[2] <= 3)
-        top3_off = sum(1 for r in scored if isinstance(r[3], int) and r[3] <= 3)
         nf = sum(1 for r in scored if r[2] == "not found")
-        print(f"\n{label}: #1 {top1}/{len(scored)}   top 3 {top3}/{len(scored)}   not found {nf}   "
-              f"(top 3 with the measured rules off: {top3_off}/{len(scored)})")
+        print(f"\n{label}: #1 {top1}/{len(scored)}   top 3 {top3}/{len(scored)}   not found {nf}")
+
+    # which pass found the foothold, and how much each pass produces: a pass
+    # that fires a lot and never finds a foothold on blind boxes is dead weight
+    print("\nper engine pass (blind = B5-B9, H, R, L boxes; tuned = B1-B4):")
+    print(f"  {'pass':8} {'foothold top3 blind':>20} {'any rank blind':>15} {'top3 tuned':>11} {'findings blind':>15} {'tuned':>7}")
+    passes = sorted(set(list(fired) + [r[3] for r in rows if r[3]]))
+    for ps in passes:
+        mine = [r for r in rows if r[1] and r[3] == ps]
+        bl = [r for r in mine if blind(r[0])]
+        tu = [r for r in mine if not blind(r[0])]
+        t3 = lambda rs: sum(1 for r in rs if isinstance(r[2], int) and r[2] <= 3)
+        print(f"  {ps:8} {t3(bl):>20} {len(bl):>15} {t3(tu):>11} {fired[ps][0]:>15} {fired[ps][1]:>7}")
 
     # by how visible the foothold is (visible= set blind by the batch builder):
     # a scan tool is judged on what a scan can see; the rest says how often
     # the way in was never reachable from here
-    tagged = [r for r in rows if r[1] and r[8]]
+    tagged = [r for r in rows if r[1] and r[7]]
     if tagged:
         print("\nby foothold visibility (builder's blind tag):")
         for cls, meaning in (("banner", "product and version in nmap -sV itself"),
                              ("page", "named on /, robots.txt, the redirect target or a robots path"),
                              ("brute", "only at a path or vhost a wordlist has to find"),
                              ("manual", "needs source, a login, a chain or custom code")):
-            part = [r for r in tagged if r[8] == cls]
+            part = [r for r in tagged if r[7] == cls]
             if not part:
                 continue
             top3 = sum(1 for r in part if isinstance(r[2], int) and r[2] <= 3)
             top1 = sum(1 for r in part if r[2] == 1)
             print(f"  {cls:7} {top3}/{len(part)} in top 3 (#1 {top1})   - {meaning}")
-        seen = [r for r in tagged if r[8] in ("banner", "page")]
+        seen = [r for r in tagged if r[7] in ("banner", "page")]
         if seen:
             print(f"  scan-visible (banner + page): {sum(1 for r in seen if isinstance(r[2], int) and r[2] <= 3)}"
                   f"/{len(seen)} in top 3")
@@ -645,6 +666,8 @@ def _fingerprint_from_pages(s, pages, headers):
     saved = (web._http_get, web._tls_cert_cn, _apps.available)
     web._http_get, web._tls_cert_cn, _apps.available = fake, (lambda *a: ""), (lambda: False)
     try:
+        if not web.is_web(s):
+            web.probe_http(s)
         web.fingerprint(s)
     finally:
         web._http_get, web._tls_cert_cn, _apps.available = saved

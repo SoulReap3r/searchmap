@@ -65,7 +65,13 @@ def _by_port(index: str = INDEX) -> dict:
     return out
 
 
-def by_port(port: int) -> list[dict]:
+# nmap's name for a well-known port whose Metasploit modules live in a
+# directory of the protocol's own name: those modules attack the protocol
+# (IPMI 2.0's RAKP hash leak), not one product that happens to use the port
+PROTOCOL_DIRS = {"asf-rmcp": "ipmi", "ipmi": "ipmi", "snmp": "snmp", "tftp": "tftp", "ntp": "ntp"}
+
+
+def by_port(port: int, name: str = "") -> list[dict]:
     """Modules whose DEFAULT target port is this one. The framework's index is
     maintained upstream and updated with the package, so this is a port ->
     known-exploit database nobody here has to keep by hand. Empty for crowded
@@ -73,8 +79,13 @@ def by_port(port: int) -> list[dict]:
     # Well-known ports (<1024) carry standard protocols that many products
     # implement; a module that defaults to 110 or 139 targets one old product,
     # not "whatever speaks POP3". Registered ports usually mean one application.
+    # The exception is a protocol with modules of its own (PROTOCOL_DIRS).
     if int(port) < 1024:
-        return []
+        proto = PROTOCOL_DIRS.get((name or "").lower())
+        if not proto:
+            return []
+        mods = [m for m in _by_port().get(int(port), []) if f"/{proto}/" in m["module"]]
+        return sorted(mods, key=lambda m: (not m["module"].startswith("exploit"), m["module"]))
     mods = _by_port().get(int(port), [])
     if not mods or len(mods) > CROWDED:
         return []

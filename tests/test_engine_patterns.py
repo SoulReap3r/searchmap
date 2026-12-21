@@ -9,6 +9,7 @@ import threading
 
 import pytest
 
+from smap.intelligence import cves as _cves
 from smap.core.models import Confidence, Service
 from smap.correlation import applicability
 from smap.core.cpe import CPE
@@ -316,9 +317,9 @@ def test_port_leads_skip_other_products_on_a_named_port(monkeypatch):
     mods = [{"module": "exploit/multi/http/cleo_rce_cve_2024_55956",
              "name": "Cleo LexiCom, VLTrader, and Harmony Unauthenticated Remote Code Execution", "cves": ["CVE-X-1"]},
             {"module": "exploit/unix/misc/distcc_exec", "name": "DistCC Daemon Command Execution", "cves": ["CVE-X-2"]}]
-    monkeypatch.setattr(msf, "by_port", lambda port: mods)
+    monkeypatch.setattr(msf, "by_port", lambda port, name="": mods)
     made = []
-    monkeypatch.setattr(engine, "_lead_finding", lambda cid, comp, offline, evidence: made.append(cid) or None)
+    monkeypatch.setattr(_cves, "_lead_finding", lambda cid, comp, offline, evidence: made.append(cid) or None)
     engine._port_leads(Service(5080, "tcp", "sip", product="FreeSWITCH mod_sofia", version="1.10.1"), offline=True)
     assert made == []                                  # neither module is about FreeSWITCH
     engine._port_leads(Service(3632, "tcp", "distccd", product="distccd", version="v1"), offline=True)
@@ -502,7 +503,7 @@ def test_described_app_takes_the_banner_version_from_a_word_matched_server(monke
     monkeypatch.setattr(nvd, "resolve_described", lambda t, offline=False: CPE("a", "paessler", "prtg_network_monitor", "*"))
     monkeypatch.setattr(nvd, "exact_match", lambda p, offline=False: False)
     asked = {}
-    monkeypatch.setattr(engine, "discover_cves", lambda p, v, **kw: (asked.update({p: v}), ([], None))[1])
+    monkeypatch.setattr(_cves, "discover_cves", lambda p, v, **kw: (asked.update({p: v}), ([], None))[1])
     monkeypatch.setattr(engine.exploitdb, "available", lambda: False)
     engine._enrich_apps(s, offline=True, include_not_applicable=False)
     assert asked == {"prtg network monitor": "18.1.37.13946"}

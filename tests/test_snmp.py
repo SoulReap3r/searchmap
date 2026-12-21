@@ -1,6 +1,7 @@
 import socket
 import threading
 
+from smap.intelligence import cves as _cves
 from smap.discovery import snmp
 
 
@@ -121,7 +122,7 @@ def test_exploit_titles_for_other_products_of_the_vendor_are_dropped():
 def test_windows_smb_banner_maps_build_to_smb_bugs(monkeypatch):
     from smap.core.models import Service, CveFinding
     from smap.intelligence import engine
-    monkeypatch.setattr(engine, "_lead_finding",
+    monkeypatch.setattr(_cves, "_lead_finding",
                         lambda cid, comp, offline, evidence: CveFinding(cid, evidence=[evidence]))
     def leads(prod, port=445, name="microsoft-ds"):
         s = Service(port, "tcp", name, product=prod, host_ip="10.0.0.7")
@@ -132,8 +133,8 @@ def test_windows_smb_banner_maps_build_to_smb_bugs(monkeypatch):
     assert set(leads("Windows XP microsoft-ds")[0]) == {"CVE-2008-4250", "CVE-2017-0144"}
     assert leads("Windows Server 2019 Standard 17763 microsoft-ds")[0] == []       # patched line
     assert leads("Microsoft Windows netbios-ssn", 139, "netbios-ssn")[0] == []    # no build: nothing, not junk
-    cves, s = leads("Windows Server 2016 Standard 14393 microsoft-ds")
-    assert cves == ["CVE-2017-0144"] and "smb-vuln-ms17-010 10.0.0.7" in s.findings[0].missing_evidence[0]
+    ids, s = leads("Windows Server 2016 Standard 14393 microsoft-ds")
+    assert ids == ["CVE-2017-0144"] and "smb-vuln-ms17-010 10.0.0.7" in s.findings[0].missing_evidence[0]
 
 
 def test_title_fits_version():

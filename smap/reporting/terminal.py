@@ -181,7 +181,7 @@ def _conf_label(f) -> Text:
 
 
 _IMPACT_STYLE = {"RCE": "bold red", "upload": "bold red", "SQLi": "red", "auth bypass": "red",
-                 "privesc": "red", "file read": "dark_orange3", "RCE?": "dark_orange3",
+                 "privesc": "red", "file read": "dark_orange3", "RCE?": "dark_orange3", "creds": "red",
                  "crash/RCE?": "dark_orange3", "info leak": "yellow", "XSS": "yellow",
                  "CSRF": "yellow", "DoS": "dim", "—": "dim"}
 

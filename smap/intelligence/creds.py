@@ -356,6 +356,16 @@ def for_service(product: str, name: str = "", apps: tuple[str, ...] = ()) -> tup
     return lookup(name, exact=True) if name else ([], "")
 
 
+# Products whose default logins belong to an optional admin application.
+# web.login_surface asks for these paths; when every one is 404 the product
+# goes on Service.no_login and its defaults are not offered.
+LOGIN_SURFACE = {
+    "tomcat": ["/manager/html", "/host-manager/html"],
+    "jboss": ["/jmx-console/", "/admin-console/", "/web-console/"],
+    "axis2": ["/axis2/axis2-admin/"],
+    "weblogic": ["/console/"],
+}
+
 PROMPT_SOURCE = "login prompt"
 # 'Basic realm=MFP Firmware Update Center. Please enter password for admin',
 # 'Enter the password for user operator': the prompt names the account

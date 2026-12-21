@@ -176,28 +176,52 @@ are left unversioned rather than guessed.
 ```
 smap/
   core/          versioning, cpe, models, cache, http
-  discovery/     nmap run + XML ingest, NTLM build reader, nse/ (our nmap scripts)
+  discovery/     nmap run + XML ingest, NTLM build reader, snmp + ipmi UDP checks, nse/ (our nmap scripts)
   data/          distro_versions.json (stock package versions per Ubuntu/Debian release)
-  fingerprint/   active HTTP/TLS probing + product signatures
-  intelligence/  nvd, epss, cisa, exploitdb, engine, distro (guessed versions)
+  fingerprint/   active HTTP/TLS probing + product signatures, Wappalyzer, web (pages, probes)
+  intelligence/  engine (the pass order) and its passes: cves (NVD/Grype into findings),
+                 leads (exploit titles, port modules, apps, NSE), titles (what a title says),
+                 windows (builds, SMB banners), verdicts (distro fixed, wrong OS, pools);
+                 sources nvd, grype, osv, epss, cisa, exploitdb, msf, vulncheck, creds, distro
   correlation/   applicability (the confidence engine)
   recommendations/
   protocols/     per-service enumeration knowledge (nxc-pointed)
   policies/      exam/lab manifest + enforcement
   reporting/     terminal (rich), json, markdown, html
-tests/           64 tests inc. real NVD fixtures for false-positive resistance
+tests/           286 tests inc. real NVD fixtures for false-positive resistance
 ```
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/ -q      # 64 tests
+python3 -m pytest tests/ -q      # 286 tests
 ```
 
 Covers version ordering, **applicability against frozen real NVD records**
 (exact match → CONFIRMED, patched version → NOT_APPLICABLE, wildcard FP →
 dropped, ranges → PROBABLE), CPE resolution, XML ingest, exam/lab isolation,
 serialize round-trip, report generation, and the CLI (offline).
+
+## Ranking
+
+`CveFinding.priority` in `core/models.py` is one documented table, sort key
+`(tier, -actionability)`:
+
+| tier | what sits there |
+|---|---|
+| -1 | `!!` go-first: confirmed, unauth network, access impact, a Metasploit module or KEV entry |
+| 0 | confirmed / likely matches, plus unverified leads that look like the classic foothold (unauth network RCE-class, something to run, few sibling candidates) |
+| 1 | unverified (a real range that could not be compared), and the top tier's demotions: needs a shell first, needs a login with nothing to run, likely-on-a-precondition |
+| 2 | weak unverified: a bare wildcard range, or a range below the build's major |
+| 3 | unknown, and any pure denial of service whatever its match |
+| 4 | not applicable |
+
+Actionability inside a tier: +1.5 confirmed, +5 KEV, +4 an exploit on disk or
+a module (+2 a write-up link only), +2 an `excellent`-ranked Metasploit
+exploit, +0.6 x CVSS. Every row was measured on the corpus before it stayed;
+the notes below carry the dates and the boxes. The eight on/off switches
+those measurements used were removed in the V2 round: the table above is the
+ranking.
 
 ## Ranking notes (changes you may want to revert)
 
@@ -381,6 +405,77 @@ serialize round-trip, report generation, and the CLI (offline).
   say Ubuntu, keeps them). Auto-detected: `grype` on PATH plus a database;
   `searchmap update-db` refreshes it; `doctor` shows it; `SMAP_GRYPE=off|on|only`
   for measurement.
+
+- **2026-12-21 — V2: the engine review, acted on.** Asked whether the tool
+  was built the right way, the answer was: the pipeline (nmap, fingerprint,
+  CPE, sources, judge the range ourselves, rank) is right; the engine had
+  grown into one 1,200-line file of rules, each added for one corpus miss,
+  and the blind batches (50%, 0/17, 4/15) against the tuned ones (16/16)
+  said so. What changed, every step measured on the same cache
+  (offline baseline from a `git archive` snapshot, V2 online then offline
+  from an rsync snapshot - never from a tree being edited):
+  - **Provenance.** Every finding carries `made_by` (nvd, grype, app, port,
+    title, addon, nse, smb-os, guess). `tools/eval_corpus.py` prints a
+    per-pass table: footholds found per pass on blind and tuned boxes, and
+    how many findings each pass produces. First reading: `app` finds 10
+    blind footholds from 3,543 findings, `nvd` 6 from 17,181, `port` 0 in
+    the top 3 from 65, `addon` 0 from 6, `grype`/`guess`/`nse` produced
+    nothing on this corpus. That is the list to prune from next.
+  - **One ranking table.** The eight permanently-true switches in
+    `core/models.py` are gone; `priority` is the table under *Ranking*
+    above. Offline corpus ranks: identical.
+  - **The engine split.** `engine.py` is the pass order (`enrich_service`)
+    plus `share_versions`; the passes live in `cves.py` (NVD/Grype records
+    into findings), `leads.py` (exploit titles, port modules, apps, NSE,
+    add-ons), `titles.py` (what a title says), `windows.py` (builds, SMB
+    banners), `verdicts.py` (distro fixed, wrong OS, pools, guesses).
+    `engine.<name>` still resolves for every one of them. Batch 5 before
+    and after the move: byte-identical.
+  - **Probes, not rules** (the blind misses were all probe gaps):
+    a GET on every open port nmap named only from its port table
+    (`Service.named_by`; Grafana on 3000 as `ppp`); Spring Boot's JSON 404
+    names the framework and `/actuator` is read (env, heapdump, jolokia,
+    gateway spelled out); the admin app a default login belongs to is
+    looked for first (`creds.LOGIN_SURFACE`: a Tomcat whose `/manager/html`
+    is 404 offers no `tomcat:s3cret`, one that answers 401 says so);
+    WordPress plugin paths on any page name the plugin, `readme.txt`'s
+    `Stable tag` gives its version; the landing page's own same-site links
+    (five, shortest first) are read like pages; UDP 623 gets one RMCP ping
+    (`discovery/ipmi.py`, policy `ipmi_probe`), and `msf.by_port` lets a
+    protocol's own module directory through the <1024 rule
+    (`PROTOCOL_DIRS`), with auxiliary modules that carry a CVE as leads
+    when a port has no exploit module (IPMI's RAKP hash dump); a new
+    impact class **creds** (hashes or passwords handed out) ranks with the
+    footholds; remote overflow titles are hot; a versioned-less banner with
+    a handful of exploits naming it gets them as leads
+    (`_unversioned_title_leads`, one row per exploit family, and an
+    exploit's CVE tag is dropped when the CVE's text never names the
+    product - Achat's overflow carries two u5CMS CVEs on Exploit-DB).
+  - **Result.** 151 corpus boxes, per-box ranks against the baseline: no
+    regressions, three gains - Chatterbox not found -> 2, Shibboleth not
+    found -> 6, Kevin not found -> 5 (the last needed the vendor-product
+    guess in `nvd._resolve_app_exact` to read its cache offline). Batch 8
+    top-3 4/15 -> 5/15, not found 10 -> 8, scan-visible 4/8 -> 5/8.
+    Versions 26 -> 27 of 60. Docker bench unchanged at 20/20 named, 16/20
+    exact. Live: Metasploitable 2's attack surface identical; on
+    Metasploitable 3 Jenkins 1.637 (CVE-2017-1000353) moved to #1 with the
+    PHP-CGI and Elasticsearch rows behind it, and every Tomcat row now says
+    where its manager answers. 286 tests.
+  - **Blind batch 9, scored once after all of the above** (`tools/corpus_b9.py`,
+    20 boxes built by a subagent that never ran the tool): top-3 2/16,
+    #1 2/16 (lacasadepapel's vsftpd backdoor, Twiggy's Salt), scan-visible
+    2/10, versions 10/35, creds 2/8, controls clean. Honest and poor. The
+    page-visible misses are again probe gaps, each general: a module and
+    version inside nmap's extrainfo (`mod_ssl/2.8.4`) never becomes an app;
+    a response header whose *name* is the product (`Xdebug: 2.5.5`) is not
+    read; a footer naming two products ("Powered by Flask and Searchor
+    2.4.0") becomes one app; a version inside an XML/Atom `<generator
+    version=...>` (Splunk on 8089) is not read; a product named only in an
+    HTML comment (dompdf) is stripped with the comment; a second vhost
+    linked from the page is not followed. Feline's Tomcat CVE-2020-9484 is
+    found and confirmed but NVD scores it AV:L, so it sits at 37 - a limit
+    of trusting the vector, kept on purpose. Batch 9 is now a seen set; the
+    number after those fixes needs a batch 10.
 
 ## Limitations / honesty
 
