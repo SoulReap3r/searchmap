@@ -33,6 +33,11 @@ def title_covers(title: str, ver: str) -> bool:
 _T_EXACT = re.compile(r"(?<![\w.<>=])(\d+(?:\.(?:\d+|x))+)")
 
 
+def versioned_title(title: str) -> bool:
+    """Does the title name a version, a wildcard ('4.x') or a range at all?"""
+    return bool(_T_RANGE.search(title) or _T_BELOW.search(title) or _T_EXACT.search(title))
+
+
 def title_fits(title: str, ver: str) -> bool:
     """Is an exploit title about this version? A range must hold it, an exact
     version ('2.3.4', '2.3.x') must match it, and a title with no version at
@@ -128,7 +133,9 @@ _HOT_TITLE = re.compile(r"(?i)remote code|\brce\b|code execution|command executi
                         r"directory traversal|path traversal|arbitrary file (?:read|download|disclosure)|"
                         # a remote memory-corruption exploit is a shell when it is not marked (DoS)/(PoC)
                         r"remote (?:stack |heap |seh |buffer )*overflow|remote overflow|\bbof\b|"
-                        r"(?:stack|heap|buffer) overflow(?! \(dos\))")
+                        r"(?:stack|heap|buffer) overflow(?! \(dos\))|"
+                        # a grab-bag advisory usually holds an upload or an injection
+                        r"multiple vulnerabilities")
 
 
 # within the hot titles, what to show first: code execution, then a way past

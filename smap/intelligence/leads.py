@@ -7,7 +7,8 @@ from ..core.models import Confidence, CveFinding, Service
 from . import cisa, exploitdb, msf, nvd
 from . import windows
 from . import cves as _cves
-from .titles import _DOS_RX, _HOT_TITLE, _cve_about, _title_tier, abbreviates, names_every_word, names_product, other_product, title_covers, title_fits
+from .titles import (_DOS_RX, _HOT_TITLE, _cve_about, _title_tier, abbreviates, names_every_word, names_product,
+                     other_product, title_covers, title_fits, versioned_title)
 
 
 MAX_LEAD_CVES = 6
@@ -84,11 +85,15 @@ def _exploit_title_leads(svc: Service, *, offline: bool) -> None:
     line = ".".join(ver.split(".")[:2])
     had_findings = bool(svc.findings)
     _range_title_leads(svc, ver, offline=offline)
-    hits = [e for e in svc.exploits if line in e.title]
+    # the title names our release line ('Redis 4.0'), or a wildcard or range
+    # that holds it ('Redis 4.x/5.x', 'Foo 2.1-2.4'); a title with no version
+    # at all is not about ours in particular
+    about = lambda e: line in e.title or (versioned_title(e.title) and title_fits(e.title, ver))
+    hits = [e for e in svc.exploits if about(e)]
     if not hits:
         for q in nvd._query_variants(svc.product):
             hits = [e for e in exploitdb.by_query(f"{q} {ver}") or exploitdb.by_query(f"{q} {line}")
-                    if line in e.title and names_product(e.title, svc.product)
+                    if about(e) and names_product(e.title, svc.product)
                     and not other_product(e.title, svc.product)]
             if hits:
                 break

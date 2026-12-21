@@ -348,7 +348,12 @@ class CveFinding:
               and few sibling candidates (pool <= LEAD_POOL_MAX)
            1  POSSIBLE (a real range that could not be compared), and the top
               tier's demotions: needs a shell first (AV:L/P), needs a login
-              with nothing to run, or PROBABLE on a stated precondition
+              with nothing to run, or PROBABLE on a stated precondition.
+              (Measured and rejected, 2026-12-21: demoting or penalising a
+              high-complexity vector, AC:H or CVSS 4's AT:P, cost four classic
+              footholds their #1 - James, Tomcat PUT, sendmail, SolidState -
+              for one gain, and keeping it out of the !! row alone cost Tomcat
+              PUT its #1. The vector's complexity is not read by the ranking.)
            2  weak POSSIBLE (bare wildcard range, or a range below the build's major)
            3  UNKNOWN, and any pure denial of service whatever its match
            4  NOT_APPLICABLE

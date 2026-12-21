@@ -732,8 +732,8 @@ def fingerprint(svc: Service) -> None:
     wappalyze(svc, hdrs, body, url)
     if second:
         wappalyze(svc, second[0], second[1], url)
-    # a sister vhost the page links to: same IP, another Host header
-    for other in linked_vhosts(text, vhost):
+    # a sister vhost the page links to, or a backend a header names: same IP, another Host header
+    for other in dict.fromkeys(linked_vhosts(text, vhost) + header_hosts(hdrs, vhost)):
         oh, ob, oc, ourl, _ = fetch(svc, "/", other)
         if oc != 200 or not ob:
             continue
@@ -846,6 +846,25 @@ def linked_vhosts(html: str, vhost: str, limit: int = 2) -> list[str]:
         h = (h or "").lower()
         if h and h != vhost.lower() and (h == dom or h.endswith("." + dom)) and h not in out:
             out.append(h)
+    return out[:limit]
+
+
+_HOSTNAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}\.)+[a-z][a-z0-9-]{1,}$", re.I)
+_HOST_HDR_SKIP = {"content-type", "date", "server", "set-cookie", "via", "x-powered-by", "www-authenticate",
+                  "content-security-policy", "access-control-allow-origin", "link", "etag", "last-modified"}
+
+
+def header_hosts(headers: dict, vhost: str, limit: int = 2) -> list[str]:
+    """Hostnames a response header states as its whole value (Paper's
+    'X-Backend-Server: office.paper'): the backend's own name, which this
+    IP answers to with a Host header."""
+    out = []
+    for k, v in (headers or {}).items():
+        if str(k).lower() in _HOST_HDR_SKIP:
+            continue
+        val = str(v).strip().lower()
+        if _HOSTNAME.match(val) and val != (vhost or "").lower() and val not in out and not val.endswith((".js", ".css", ".png")):
+            out.append(val)
     return out[:limit]
 
 

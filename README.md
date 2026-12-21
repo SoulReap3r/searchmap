@@ -189,13 +189,13 @@ smap/
   protocols/     per-service enumeration knowledge (nxc-pointed)
   policies/      exam/lab manifest + enforcement
   reporting/     terminal (rich), json, markdown, html
-tests/           294 tests inc. real NVD fixtures for false-positive resistance
+tests/           297 tests inc. real NVD fixtures for false-positive resistance
 ```
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/ -q      # 294 tests
+python3 -m pytest tests/ -q      # 297 tests
 ```
 
 Covers version ordering, **applicability against frozen real NVD records**
@@ -520,6 +520,37 @@ ranking.
   anywhere we look; a vhost named only in a response header
   (`X-Backend-Server`) is not followed. Those are the next round, and the
   number after them needs a batch 11.
+
+- **2026-12-21 — the matching round, and blind batch 11.** The batch-10
+  misses were matching and ranking, so: a title's `4.x / 5.x` or a range now
+  counts as naming our release line in `_exploit_title_leads`
+  (`versioned_title` + `title_fits`; the `4.0` substring test stays as the
+  first door); `Multiple Vulnerabilities` titles are hot; a hostname a
+  response header states as its whole value (`X-Backend-Server:
+  office.paper`) is fetched with a Host header like a linked vhost; the
+  miner takes only brand-like names for its Exploit-DB and vendor=product
+  checks and plain lowercase words only through the dictionary (`class`,
+  `frame`, `Oracle` and `Foundation` had got through on Metasploitable 3).
+  The plugin-under-core ranking was tried two ways and **rejected by
+  measurement**: demoting high-complexity vectors (AC:H, AT:P) out of the
+  top tier cost James, Tomcat PUT, sendmail and SolidState their #1 for one
+  gain; a 6-point actionability penalty cost the same four for metatwo
+  7 -> 2; keeping AC:H out of the `!!` row alone cost Tomcat PUT its #1.
+  None stayed. Corpus 151 boxes: ranks identical to the pre-round run.
+  Bench 20/20, 16/20. MS2 surface unchanged; MS3 unchanged with Jenkins
+  and the Tomcat PUT at the top. 297 tests.
+  **Blind batch 11, scored once** (`tools/corpus_b11.py`): top-3 2/16,
+  scan-visible 2/11, versions 17/39, creds 4/18, controls clean. Found and
+  high: noontide 1, lampiao 2, driftingblues6 4. The visible misses, each
+  general: a `Remote File Read` title is not hot (Cassandra Web, clue); a
+  title `htmLawed (1.2.5) test` keeps its parenthesised version in the name
+  (law); a bare word in robots.txt (`sar2HTML`) is not read as a path (sar);
+  an authenticated RCE on a product whose default login is listed
+  (Nagios XI nagiosadmin:admin, CS-Cart admin:admin, ServiceDesk guest:guest)
+  sits in tier 1 as 'needs a login' although the login is on the same
+  screen - the cred-chain rule is the next thing to measure; a version
+  inside a downloadable zip (codetwo) and one shown only after first-run
+  setup (hub) are out of a scan's reach. Batch 11 is now a seen set.
 
 ## Limitations / honesty
 

@@ -87,3 +87,34 @@ def test_extrainfo_that_is_a_field_is_not_an_app():
     t = Service(80, "tcp", "http", product="Indy httpd", version="18.1.37", extrainfo="Paessler PRTG bandwidth monitor", host_ip="10.0.0.1")
     apps.from_extrainfo(t)
     assert s.apps == [] and t.apps[0]["product"] == "Paessler PRTG bandwidth monitor"
+
+
+def test_high_complexity_vectors_rank_like_any_other():
+    from smap.core.models import Confidence, CveFinding, ExploitRef
+    easy = CveFinding(cve_id="CVE-2022-0739", confidence=Confidence.PROBABLE, cvss_score=7.5,
+                      cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", cwe=["CWE-89"])
+    hard = CveFinding(cve_id="CVE-2026-87902", confidence=Confidence.CONFIRMED, cvss_score=8.1, kev=True,
+                      cvss_vector="CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H", cwe=["CWE-98"],
+                      exploits=[ExploitRef(edb_id="1", title="x", source="exploit-db")])
+    v4 = CveFinding(cve_id="CVE-2026-109618", confidence=Confidence.CONFIRMED, cvss_score=9.2, kev=True,
+                    cvss_vector="CVSS:4.0/AV:N/AC:H/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H", cwe=["CWE-787"])
+    assert easy.priority[0] == 0 and hard.priority[0] == -1 and v4.priority[0] == 0
+    plain = CveFinding(cve_id="x", confidence=Confidence.CONFIRMED, cvss_score=8.1, kev=True,
+                       cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", cwe=["CWE-98"],
+                       exploits=[ExploitRef(edb_id="1", title="x", source="exploit-db")])
+    assert plain.actionability == hard.actionability and hard.go_first and plain.go_first
+
+
+def test_title_leads_take_wildcard_and_range_titles():
+    from smap.intelligence.titles import title_fits, versioned_title
+    assert versioned_title("Redis 4.x/5.x - Unauthenticated Code Execution (Metasploit)")
+    assert title_fits("Redis 4.x/5.x - Unauthenticated Code Execution (Metasploit)", "4.0.14")
+    assert not versioned_title("DistCC Daemon - Command Execution")
+    assert engine._HOT_TITLE.search("October CMS < 1.0.412 - Multiple Vulnerabilities")
+
+
+def test_header_hosts_are_bare_hostnames_only():
+    hs = {"X-Backend-Server": "office.paper", "Server": "Apache/2.4.37", "Content-Type": "text/html",
+          "X-Frame-Options": "SAMEORIGIN", "Location": "http://x.y/", "X-Upstream": "10.0.0.5"}
+    assert web.header_hosts(hs, "paper.htb") == ["office.paper"]
+    assert web.header_hosts(hs, "office.paper") == []

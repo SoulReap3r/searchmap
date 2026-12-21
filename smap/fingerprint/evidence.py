@@ -61,6 +61,9 @@ STOP = {
     "ipv4", "ipv6", "port", "ports", "host", "hosts", "domain", "site", "www", "web", "www2", "mail",
     "php", "python", "perl", "ruby", "java", "node", "nodejs", "openssl", "libssl", "zlib", "glibc", "gcc",
     # specifications, connectors and old editors that sign pages: not products with CVEs of their own
+    "websocket", "websockets", "frame", "frames", "class", "classes", "object", "objects", "module", "modules",
+    "plugin", "plugins", "theme", "themes", "widget", "widgets", "component", "components", "library", "libraries",
+    "framework", "foundation", "project", "projects", "group", "systems", "software", "solutions", "technologies",
     "jsp", "servlet", "servlets", "jsp examples", "servlet examples", "coyote", "apache-coyote", "mozilla",
     "netscape", "msie", "trident", "webkit", "w3c", "doctype", "xhtml", "html5", "css3", "ecmascript",
     "unicode", "ascii", "iso", "rfc", "oid", "snmp", "mib", "ldap", "kerberos", "ntlm", "basic", "digest",
@@ -148,7 +151,9 @@ def _exploit_titles_name(name: str) -> bool:
     if not exploitdb.available():
         return False
     low = name.lower()
-    return any(e.title.lower().startswith(low + " ") or e.title.lower().startswith(low + "<")
+    # the title must go straight on to a version or the dash: 'Oracle' leads
+    # a thousand titles about other products
+    return any(re.match(re.escape(low) + r"\s*(?:<=?\s*)?(?:v?\d|-\s)", e.title.lower())
                for e in exploitdb.by_query(name)[:40])
 
 
@@ -191,18 +196,22 @@ def apply(svc: Service, *, offline: bool = False) -> list[str]:
                 kept.append(f"{svc.product} {ver} ({c['where']})")
             continue
         app = next((a for a in svc.apps if a["product"].lower() == low), None)
+        # a plain lowercase word ('class', 'frame') is prose unless the
+        # dictionary knows it whole; a brand is capitalised or punctuated
+        plain = bool(re.fullmatch(r"[a-z]+", name))
+        brand = not plain and len(name) >= 4
         why = ""
         if app is not None:
             why = "already an app"
         elif low in known or low.replace(" ", "-") in known or low.replace("_", "-") in known:
             why = "Wappalyzer knows it"
-        elif _exploit_titles_name(name):
+        elif ver and brand and _exploit_titles_name(name):
             why = "Exploit-DB has exploits for it"
-        elif asked < MAX_DICTIONARY and (ver or c["shape"] == "html comment"):
+        elif asked < MAX_DICTIONARY and (ver or c["shape"] == "html comment") and len(name) >= 5:
             asked += 1
             if nvd.exact_match(name, offline=offline):
                 why = "NVD's dictionary knows it"
-            elif _cves_under_own_name(name, offline=offline):
+            elif brand and ver and _cves_under_own_name(name, offline=offline):
                 why = "NVD files CVEs under it"
         if not why:
             continue
