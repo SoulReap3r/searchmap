@@ -237,11 +237,24 @@ _POWERED = re.compile(r"(?i)\bpowered\s+by\s*:?\s*([A-Za-z][\w.+-]*(?:\s+[A-Z][\
 
 def powered_by(text: str) -> tuple[str, str]:
     """'Powered by request-baskets | Version: 1.2.1' -> ('request-baskets', '1.2.1')."""
+    found = powered_by_all(text)
+    return found[-1] if found else ("", "")
+
+
+def powered_by_all(text: str) -> list[tuple[str, str]]:
+    """Every product a 'Powered by' line names: 'Powered by Flask and
+    Searchor 2.4.0' is two products, and the version written after the last
+    one is the last one's."""
     m = _POWERED.search(text or "")
     if not m:
-        return "", ""
-    name = re.sub(r"\s+v?\d[\d.]*$", "", m.group(1)).strip(" .-")
-    return name, version_near(text[m.start():m.start() + 200], name)
+        return []
+    phrase = re.sub(r"\s+v?\d[\d.]*$", "", m.group(1)).strip(" .-")
+    names = [n.strip(" .-") for n in re.split(r"\s+(?:and|&|\+|,|/)\s+|,\s*", phrase) if n.strip(" .-")]
+    out = []
+    for i, name in enumerate(names):
+        ver = version_near(text[m.start():m.start() + 200], name) if i == len(names) - 1 else ""
+        out.append((name, ver))
+    return out
 
 
 _VERSION_FILE = re.compile(r"(?i)(/[\w./-]*?(?:changelog|changes|version|release[-_]?notes|readme)(?:\.txt|\.md)?)(?=\s|$)")
@@ -502,6 +515,8 @@ def error_page(svc: Service, get) -> list[str]:
     if code == 0:
         return []
     text = " ".join([_hdr(h, "Server"), _hdr(h, "X-Powered-By"), (body or b"")[:20000].decode("latin-1", "replace")])
+    from . import evidence
+    evidence.mine(svc, text, "its own error page")
     out = []
     for rx, prod in _ERROR_SIGS:
         m = re.search(rx, text, re.I)
@@ -593,9 +608,12 @@ def read_page(svc: Service, headers: dict, body: bytes, where: str = "") -> tupl
     for n, v in apps.realm_candidates(_hdr(headers, "WWW-Authenticate")):
         apps.add_app(svc, n, v, f"login realm{where}")
     page = plain_text(text)
-    n, v = powered_by(page)
-    if n:
+    for n, v in powered_by_all(page):
         apps.add_app(svc, n, v, f"page footer{where}")
+    # everything else the page and its headers say, judged later (evidence.apply)
+    from . import evidence
+    evidence.mine(svc, "\n".join(f"{k}: {v}" for k, v in (headers or {}).items()), f"response headers{where}")
+    evidence.mine(svc, text[:60000], f"page{where}")
     if "/wp-content/" in text:
         for slug, ver in wp_plugins(text)[:6]:
             apps.add_app(svc, slug.replace("-", " ").replace("_", " "), ver,
@@ -714,6 +732,17 @@ def fingerprint(svc: Service) -> None:
     wappalyze(svc, hdrs, body, url)
     if second:
         wappalyze(svc, second[0], second[1], url)
+    # a sister vhost the page links to: same IP, another Host header
+    for other in linked_vhosts(text, vhost):
+        oh, ob, oc, ourl, _ = fetch(svc, "/", other)
+        if oc != 200 or not ob:
+            continue
+        t_, _ = read_page(svc, oh, ob, f" on {other}")
+        wappalyze(svc, oh, ob, ourl)
+        svc.fingerprints.append({k: v for k, v in {"source": "linked vhost", "host": other, "title": t_}.items() if v})
+        note = f"the site links to {other} on this IP: add it to /etc/hosts too"
+        if note not in svc.notes:
+            svc.notes.append(note)
     # the pages the landing page itself links to, on this site
     for p in linked_paths(text, url):
         lh, lb, lc = get(p)
@@ -803,6 +832,21 @@ def wappalyze(svc: Service, headers: dict, body: bytes, url: str) -> None:
 
 _STATIC = re.compile(r"\.(?:css|js|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|pdf|zip|gz|mp4|mp3|xml|json|txt|map)(?:$|\?)", re.I)
 _UNSAFE = re.compile(r"(?i)logout|log-out|signout|sign-out|delete|remove|destroy|shutdown|reset")
+
+
+def linked_vhosts(html: str, vhost: str, limit: int = 2) -> list[str]:
+    """Other names of this site the page links to (sqlpad.box.htb from
+    box.htb): they live on the same IP and answer to a Host header."""
+    if not vhost:
+        return []
+    dom = _domain(vhost).lower()
+    out = []
+    for href in re.findall(r"""(?:href|src|action)\s*=\s*['"]?(https?://[^'"\s/>]+)""", html, re.I):
+        h = urllib.parse.urlsplit(href).hostname
+        h = (h or "").lower()
+        if h and h != vhost.lower() and (h == dom or h.endswith("." + dom)) and h not in out:
+            out.append(h)
+    return out[:limit]
 
 
 def linked_paths(html: str, url: str, limit: int = 5) -> list[str]:

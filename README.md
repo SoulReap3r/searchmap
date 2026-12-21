@@ -178,7 +178,8 @@ smap/
   core/          versioning, cpe, models, cache, http
   discovery/     nmap run + XML ingest, NTLM build reader, snmp + ipmi UDP checks, nse/ (our nmap scripts)
   data/          distro_versions.json (stock package versions per Ubuntu/Debian release)
-  fingerprint/   active HTTP/TLS probing + product signatures, Wappalyzer, web (pages, probes)
+  fingerprint/   active HTTP/TLS probing + product signatures, Wappalyzer, web (pages, probes),
+                 evidence (the miner: every name+version pair in fetched text, judged)
   intelligence/  engine (the pass order) and its passes: cves (NVD/Grype into findings),
                  leads (exploit titles, port modules, apps, NSE), titles (what a title says),
                  windows (builds, SMB banners), verdicts (distro fixed, wrong OS, pools);
@@ -188,13 +189,13 @@ smap/
   protocols/     per-service enumeration knowledge (nxc-pointed)
   policies/      exam/lab manifest + enforcement
   reporting/     terminal (rich), json, markdown, html
-tests/           286 tests inc. real NVD fixtures for false-positive resistance
+tests/           294 tests inc. real NVD fixtures for false-positive resistance
 ```
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/ -q      # 286 tests
+python3 -m pytest tests/ -q      # 294 tests
 ```
 
 Covers version ordering, **applicability against frozen real NVD records**
@@ -476,6 +477,49 @@ ranking.
     found and confirmed but NVD scores it AV:L, so it sits at 37 - a limit
     of trusting the vector, kept on purpose. Batch 9 is now a seen set; the
     number after those fixes needs a batch 10.
+
+- **2026-12-21 — the evidence miner (`fingerprint/evidence.py`).** nmap
+  reports one product and one version per port; every page reader looked
+  in one place. Batch 9's page misses were all a product and version that
+  sat in bytes we had already fetched, where no reader looked. The miner
+  runs over everything the scan holds for a port - nmap's extrainfo and
+  reply, every response header *including its name*, the raw HTML with its
+  comments, XML and JSON bodies, the error page - with a handful of shapes
+  (`Name/1.2.3`, `Name: 1.2.3`, `Name 1.2.3`, `<generator version=...>`,
+  `name="X" version="Y"`, JSON `"X": {"version": ...}`, and names inside
+  HTML comments). A pair is kept only when the name is a real product: the
+  port's own (then it is the port's version), one Wappalyzer lists, one
+  Exploit-DB has titles for, or one NVD's dictionary resolves under that
+  whole name (`mod_ssl` is asked as one word; `splunkd` is an alias of
+  Splunk). With it: `Powered by Flask and Searchor 2.4.0` is two products;
+  a sister vhost the page links to (`sqlpad.box.htb`) is fetched with a Host
+  header; an application found on a port is never marked distro-backported;
+  an information-disclosure CWE whose text reads files is a file read; an
+  exploit title's `< 2.5.5` holds 2.5.5 (Xdebug's title names the version
+  it ran on); a labelled extrainfo (`Domain: ..., Site: ...`) and an editor's
+  generator tag (`Mozilla/4.61`) are not apps.
+  Measured: corpus 151 boxes, per-box ranks vs the V2 baseline: no change
+  except Knife 2 -> 3, where two new 2026 PHP KEV entries arrived in NVD
+  between the runs (its apps and mined text are unchanged). Bench 20/20
+  named, 16/20 exact. Metasploitable 2: Tomcat 5.5 is now read off a linked
+  page, so CVE-2009-3548 (the manager's default login) is confirmed, with
+  correlate at 41 s. Batch 9, now a seen set: top-3 2/16 -> 5/16,
+  scan-visible 2/10 -> 5/10, versions 10 -> 14 of 35 (kioptrix mod_ssl 7,
+  olympus Xdebug 1, busqueda Searchor 6, sightless SQLPad 2, inception
+  dompdf 5, haze Splunk 2).
+  **Blind batch 10, scored once after it** (`tools/corpus_b10.py`): top-3
+  2/16, scan-visible 2/10, versions 13/28, controls clean. The miner now
+  reads the versions (Gibbon 25.0.00, buddyforms 2.7.7, site editor 1.1.1,
+  Craft CMS, October CMS, Minecraft 1.16.5, Redis 4.0.14 are all on the
+  page) and the misses moved from reading to ranking and matching: the
+  plugin or CMS foothold sits at 4, 6, 13 and 60 under WordPress/PHP core
+  CVEs that NVD and KEV list as confirmed for that version; an exploit
+  title's `4.x / 5.x` is not matched by the `4.0` substring test in
+  `_exploit_title_leads` (Redis EDB-47195); `Multiple Vulnerabilities`
+  titles are not hot (October CMS); Log4Shell is not filed under Minecraft
+  anywhere we look; a vhost named only in a response header
+  (`X-Backend-Server`) is not followed. Those are the next round, and the
+  number after them needs a batch 11.
 
 ## Limitations / honesty
 

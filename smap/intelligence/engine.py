@@ -187,6 +187,14 @@ def enrich_service(svc: Service, *, offline: bool = False,
     Runs the passes in a fixed order and tags each finding with the pass
     that made it (CveFinding.made_by)."""
     from . import creds
+    from ..fingerprint import evidence
+    # what nmap itself carried beyond product and version, and the replies it
+    # kept: mined like a page, then every candidate judged once
+    evidence.mine(svc, svc.extrainfo or "", "nmap extrainfo")
+    evidence.mine(svc, svc.reply or "", "the service's reply")
+    evidence.mine(svc, "\n".join(f"{k}: {v}" for k, v in svc.scripts.items() if k != "fingerprint-strings"), "nmap scripts")
+    for line in evidence.apply(svc, offline=offline):
+        svc.fingerprints.append({"source": "evidence miner", "line": line})
     # No product fingerprint (nmap said just "mysql" or "ms-sql-s"): the
     # service name still names the software, and its defaults still apply.
     # Set before the early return so a bare service still shows its creds.

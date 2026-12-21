@@ -133,6 +133,9 @@ ALIASES: dict[str, tuple[str, str, str]] = {
     "gitlab":              ("a", "gitlab", "gitlab"),
     "grafana":             ("a", "grafana", "grafana"),
     "webmin":              ("a", "webmin", "webmin"),
+    "splunkd":             ("a", "splunk", "splunk"),        # nmap's 'Splunkd httpd' is Splunk's daemon
+    "splunkd httpd":       ("a", "splunk", "splunk"),
+    "splunk":              ("a", "splunk", "splunk"),
     "exim":                ("a", "exim", "exim"),
     "postfix":             ("a", "postfix", "postfix"),
     "sendmail":            ("a", "sendmail", "sendmail"),

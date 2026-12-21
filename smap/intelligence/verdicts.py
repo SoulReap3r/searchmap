@@ -85,6 +85,8 @@ def _mark_backports(svc: Service) -> None:
     for f in svc.findings:
         if f.confidence not in (Confidence.CONFIRMED, Confidence.PROBABLE) or f.source != "NVD":
             continue
+        if f.component:
+            continue            # an application found on the port (SQLPad behind nginx) is not the distro's package
         if any(e.runnable for e in f.exploits):
             continue
         f.backport = distro

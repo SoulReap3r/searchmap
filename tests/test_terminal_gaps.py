@@ -324,7 +324,8 @@ def test_exploit_title_version_ranges():
     from smap.intelligence.engine import title_covers as c
     assert c("PostgreSQL 9.3-11.7 - Authenticated RCE", "11.3")
     assert not c("PostgreSQL 9.3-11.7 - Authenticated RCE", "12.1")
-    assert c("Foo < 2.4.1 - RCE", "2.3") and not c("Foo < 2.4.1 - RCE", "2.4.1")
+    # an exploit title's '<' is loose: the version it names is usually the one tested
+    assert c("Foo < 2.4.1 - RCE", "2.3") and c("Foo < 2.4.1 - RCE", "2.4.1") and not c("Foo < 2.4.1 - RCE", "2.4.2")
     assert not c("Sendmail with clamav-milter < 0.91.2 - RCE", "8.13.4")
     assert not c("HFS 2.3.x - RCE", "2.3") and not c("Apache 2.4.49 - Path Traversal", "2.4.49")
 

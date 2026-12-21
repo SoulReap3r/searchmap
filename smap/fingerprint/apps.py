@@ -179,10 +179,16 @@ def title_candidates(title: str) -> list[tuple[str, str]]:
     return out[:4]
 
 
+_GENERATOR_NOT_APPS = re.compile(r"(?i)^(?:mozilla|netscape|microsoft (?:frontpage|word|visual studio)|"
+                                 r"adobe (?:dreamweaver|golive)|bluegriffon|kompozer|nvu|amaya)\b")
+
+
 def generator_candidate(content: str) -> tuple[str, str]:
     """'CMS Made Simple - Copyright (C) 2004-2019. All rights reserved.' ->
     ('CMS Made Simple', ''); 'Joomla! - Open Source Content Management' ->
     ('Joomla', ''); 'Drupal 7 (http://drupal.org)' -> ('Drupal', '7')."""
+    if _GENERATOR_NOT_APPS.match(content.strip()):
+        return "", ""           # 'Mozilla/4.61 [en] (X11; I; Linux)': the editor that saved the page
     head = re.split(r"\s+-\s+|,|;|\s+copyright\b|\s*\(c\)|\s+\(|\s+https?://", content.strip(), maxsplit=1,
                     flags=re.I)[0]
     return _split_name_version(head.strip().rstrip("!"))
@@ -276,6 +282,8 @@ def from_extrainfo(svc: Service) -> None:
     extra = (svc.extrainfo or "").strip()
     if len(extra) < 6 or _EXTRA_NOISE.search(extra) or len(extra.split()) < 2:
         return
+    if re.match(r"^[A-Za-z][\w ]{1,24}:\s", extra):
+        return                  # 'Domain: haze.htb0., Site: ...', 'server time: ...': a field, not a product
     svc.apps.append({"product": extra, "version": "", "source": "nmap extrainfo",
                      "client": False, "described": True})
 

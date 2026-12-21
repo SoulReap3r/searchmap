@@ -140,6 +140,11 @@ def _impact_word(cwes, c, i, a, scope_dos, description) -> str:
         # says so, RCE? otherwise. A read-only traversal (I:N) stays a read.
         if word == "file read" and i == "H":
             return "RCE" if re.search(_DESC_IMPACT[0][0], description or "", re.I) else "RCE?"
+        # CWE-200 'information disclosure' whose text says it reads files
+        # (dompdf CVE-2014-2383 'read arbitrary files') is a file read
+        if word == "info leak" and re.search(r"read arbitrary files?|arbitrary file read|read (?:any|local) files?|"
+                                             r"file disclosure|(?:directory|path) traversal", description or "", re.I):
+            return "file read"
         return word
     if scope_dos:
         return "DoS"
@@ -440,6 +445,9 @@ class Service:
     # products whose login surface was looked for and is not there (a Tomcat
     # with no manager app): their default logins have nowhere to go
     no_login: list = field(default_factory=list)
+    # product-and-version pairs the evidence miner found in fetched text,
+    # judged once in the engine (fingerprint/evidence.py)
+    mined: list = field(default_factory=list)
     # what an unidentified service answered (nmap's servicefp), readable, and the probe that got it
     reply: str = ""
     reply_probe: str = ""

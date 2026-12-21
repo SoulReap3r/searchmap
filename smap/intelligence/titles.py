@@ -13,16 +13,17 @@ _T_BELOW = re.compile(r"(?<![\d.]\s)(?<![\d.])(<=|<)\s*(\d+(?:\.\d+)+)(?![\d.])"
 
 def title_covers(title: str, ver: str) -> bool:
     """Does an exploit TITLE state a version range that holds *ver*?
-    'PostgreSQL 9.3-11.7 - ...' holds 11.3; 'Foo < 2.4.1' holds 2.3."""
+    'PostgreSQL 9.3-11.7 - ...' holds 11.3; 'Foo < 2.4.1' holds 2.3 and 2.4.1
+    too: an exploit title's '<' is loose, the version it names is usually the
+    one the exploit was written against (Xdebug '< 2.5.5' ran on 2.5.5)."""
     from ..core.versioning import compare, InvalidVersion
     try:
         for lo, op, hi in _T_RANGE.findall(title):
-            if compare(lo, hi) < 0 and compare(ver, lo) >= 0 and \
-                    (compare(ver, hi) < 0 or (op != "<" and compare(ver, hi) == 0)):
+            if compare(lo, hi) < 0 and compare(ver, lo) >= 0 and compare(ver, hi) <= 0:
                 return True
         if not _T_RANGE.search(title):
             for op, hi in _T_BELOW.findall(title):
-                if compare(ver, hi) < 0 or (op == "<=" and compare(ver, hi) == 0):
+                if compare(ver, hi) <= 0:
                     return True
     except InvalidVersion:
         return False

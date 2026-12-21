@@ -168,10 +168,16 @@ def exact_match(product: str, *, offline: bool = False) -> bool:
         return True
     q = normalize_product(product)
     words = set(q.split())
-    for c in _dictionary_candidates(q, offline=offline):
-        ptoks = set(c.product.replace("_", " ").replace("-", " ").split())
-        if ptoks and ptoks <= words | {c.vendor}:
-            return True
+    queries = [q]
+    raw = product.strip().lower()
+    # 'mod_ssl' is one word to the dictionary: 'mod ssl' finds SSL modules
+    if re.fullmatch(r"[a-z0-9]+[_-][a-z0-9_-]+", raw) and raw != q:
+        queries.append(raw)
+    for query in queries:
+        for c in _dictionary_candidates(query, offline=offline):
+            ptoks = set(c.product.replace("_", " ").replace("-", " ").split())
+            if ptoks and ptoks <= words | {c.vendor}:
+                return True
     return False
 
 
@@ -249,18 +255,22 @@ def _resolve_app_exact(name: str, version: str = "", *, offline: bool = False) -
     norm = normalize_product(name)
     if not norm or len(norm) < 3:
         return None
-    cached = cache.get("cperesolve", norm, CPE_TTL, offline=offline)
+    raw = name.strip().lower()
+    # 'mod_ssl' is one word to the dictionary ('mod ssl' finds SSL modules):
+    # ask with the token as written when it is one joined word
+    query = raw if (re.fullmatch(r"[a-z0-9]+[_-][a-z0-9_-]+", raw) and raw != norm) else norm
+    cached = cache.get("cperesolve", query, CPE_TTL, offline=offline)
     if cached is None:
         if offline:
             return None
         try:
-            data = http.get_json(API_CPE, params={"keywordSearch": norm, "resultsPerPage": 20},
+            data = http.get_json(API_CPE, params={"keywordSearch": query, "resultsPerPage": 20},
                                  headers=_headers(), min_interval=_interval(), timeout=30)
             cached = [p["cpe"]["cpeName"] for p in data.get("products", [])]
-            cache.put("cperesolve", norm, cached)
+            cache.put("cperesolve", query, cached)
         except http.HttpError:
             return None
-    want = {norm.replace(" ", "_"), norm.replace(" ", "-"), norm.replace(" ", "")}
+    want = {norm.replace(" ", "_"), norm.replace(" ", "-"), norm.replace(" ", ""), raw}
     for cname in cached:
         try:
             c = CPE.parse(cname)
