@@ -81,7 +81,7 @@ _DESC_IMPACT = [
      r"bypass access control|access control bypass|improper access control", "auth bypass"),
     (r"sql injection", "SQLi"),
     (r"(?:directory|path) traversal|arbitrary file (?:read|disclosure)|local file inclusion", "file read"),
-    (r"arbitrary file upload|unrestricted (?:file )?upload", "upload"),
+    (r"arbitrary file upload|unrestricted (?:file )?upload|\bfile upload\b", "upload"),
     (r"password hash|obtain (?:the |a |an )?(?:plaintext |cleartext |encrypted |hashed )?(?:passwords?|credentials?)|"
      r"(?:passwords?|credentials?) (?:disclosure|leak|exposure)|retrieve [^.]{0,50}(?:password|hash)|dump [^.]{0,30}hash", "creds"),
     (r"escalat\w+ privileges?|privilege escalation|gain (?:root|SYSTEM|administrator)", "privesc"),
@@ -247,6 +247,9 @@ class CveFinding:
     no_auth_any: bool = False
     # the description pins an OS the host is not running (set by the engine)
     wrong_os: bool = False
+    # the port lists a known default login for its product (set by the
+    # engine): an authenticated bug there is a chain the operator will try
+    login_listed: bool = False
     # which engine pass produced it ('nvd', 'grype', 'app', 'port', 'title',
     # 'addon', 'nse', 'smb-os', 'guess'): tools/eval_corpus.py counts hits per
     # pass so a rule that never fires on blind data can be seen and removed
@@ -345,7 +348,8 @@ class CveFinding:
               KEV entry - the !! row ranks above everything
            0  CONFIRMED / PROBABLE, and POSSIBLE leads that look like the
               classic foothold: unauth network RCE-class with something to run
-              and few sibling candidates (pool <= LEAD_POOL_MAX)
+              and few sibling candidates (pool <= LEAD_POOL_MAX); 'unauth'
+              includes a login-needing bug on a port that lists a default login
            1  POSSIBLE (a real range that could not be compared), and the top
               tier's demotions: needs a shell first (AV:L/P), needs a login
               with nothing to run, or PROBABLE on a stated precondition.
@@ -372,10 +376,20 @@ class CveFinding:
         if tier == 0 and self.confidence == Confidence.PROBABLE and not usable and _CONDITION.search(self.description or ""):
             tier = 1                       # one-ended range plus a stated precondition
         if (tier == 1 and self.confidence == Confidence.POSSIBLE and not self.weak and usable
-                and self.pool <= LEAD_POOL_MAX
-                and (("AV:N" in v and ("PR:N" in v or "Au:N" in v)) or self.no_auth_any
+                # one of a crowd of candidates is not a lead - unless CISA singled it
+                # out AND it is an application's own candidate (Nagios XI's 19); a
+                # crowd of port-default modules (60 on 9090) stays a guess
+                and (self.pool <= LEAD_POOL_MAX
+                     or (self.kev and self.component and self.component not in ("port lead", "exploit title")))
+                and (("AV:N" in v and ("PR:N" in v or "Au:N" in v
+                                       # needs a login, and the port lists a default one (Nagios XI
+                                       # nagiosadmin:admin): the login is on the same screen
+                                       or (self.login_listed and re.search(r"PR:L|Au:S", v))))
+                     or self.no_auth_any
                      # a CVE-less Exploit-DB row has no vector: its title says 'remote'
-                     or (self.cve_id.startswith("EDB-") and re.search(r"remote|unauth", self.description, re.I)))
+                     or (self.cve_id.startswith("EDB-") and re.search(r"remote|unauth", self.description, re.I))
+                     or (self.cve_id.startswith("EDB-") and self.login_listed
+                         and re.search(r"authenticated", self.description, re.I)))
                 and self.impact in ("RCE", "RCE?", "upload", "SQLi", "auth bypass", "file read", "creds")):
             tier = 0                       # the classic foothold, version unread
         if self.is_dos:

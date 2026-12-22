@@ -305,6 +305,10 @@ def enrich_service(svc: Service, *, offline: bool = False,
     _tag(svc, "addon")
     leads._script_findings(svc, offline=offline)
     _tag(svc, "nse")
+    # a known default login on this port makes its authenticated bugs reachable
+    if svc.default_creds and svc.default_creds_source != creds.GENERIC_SOURCE:
+        for f in svc.findings:
+            f.login_listed = True
     verdicts._distro_fixed(svc, offline=offline, include_not_applicable=include_not_applicable)
     verdicts._mark_backports(svc)
     verdicts._mark_wrong_os(svc)

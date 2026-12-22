@@ -135,7 +135,9 @@ _HOT_TITLE = re.compile(r"(?i)remote code|\brce\b|code execution|command executi
                         r"remote (?:stack |heap |seh |buffer )*overflow|remote overflow|\bbof\b|"
                         r"(?:stack|heap|buffer) overflow(?! \(dos\))|"
                         # a grab-bag advisory usually holds an upload or an injection
-                        r"multiple vulnerabilities")
+                        r"multiple vulnerabilities|"
+                        # a read of files on the box (Cassandra Web 'Remote File Read')
+                        r"(?:remote|local|arbitrary) file (?:read|disclosure|download)|file read")
 
 
 # within the hot titles, what to show first: code execution, then a way past

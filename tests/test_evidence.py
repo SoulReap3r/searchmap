@@ -118,3 +118,54 @@ def test_header_hosts_are_bare_hostnames_only():
           "X-Frame-Options": "SAMEORIGIN", "Location": "http://x.y/", "X-Upstream": "10.0.0.5"}
     assert web.header_hosts(hs, "paper.htb") == ["office.paper"]
     assert web.header_hosts(hs, "office.paper") == []
+
+
+def test_round_four_readers():
+    from smap.fingerprint import apps
+    assert apps._split_name_version("htmLawed (1.2.5) test") == ("htmLawed", "1.2.5")
+    assert apps._split_name_version("Drupal 7 (http://drupal.org)") == ("Drupal", "7")
+    assert web.robots_dirs("User-agent: *\nDisallow: sar2HTML\nDisallow: /admin/") == ["/admin/", "/sar2HTML/"] or \
+        web.robots_dirs("User-agent: *\nDisallow: sar2HTML\nDisallow: /admin/") == ["/sar2HTML/", "/admin/"]
+    assert web.robots_dirs("1 disallowed entry \nsar2HTML") == ["/sar2HTML/"]
+    assert engine._HOT_TITLE.search("Cassandra Web 0.5.0 - Remote File Read")
+
+
+def test_a_listed_default_login_makes_an_authenticated_bug_a_lead():
+    from smap.core.models import Confidence, CveFinding, ExploitRef
+    f = CveFinding(cve_id="CVE-2019-15949", confidence=Confidence.POSSIBLE, cvss_score=8.8, kev=True, cwe=["CWE-78"],
+                   cvss_vector="CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+                   exploits=[ExploitRef(edb_id="47299", title="Nagios XI 5.6.5 - Remote Code Execution", source="exploit-db")])
+    assert f.priority[0] == 1
+    f.login_listed = True
+    assert f.priority[0] == 0
+    e = CveFinding(cve_id="EDB-48891", confidence=Confidence.POSSIBLE, description="CS-Cart 1.3.3 - Authenticated File Upload",
+                   exploits=[ExploitRef(edb_id="48891", title="x", source="exploit-db")])
+    assert e.priority[0] == 1
+    e.login_listed = True
+    assert e.priority[0] == 0
+
+
+def test_short_plain_robots_answer_is_read_and_kev_waives_the_crowd():
+    from smap.core.models import Confidence, CveFinding, ExploitRef
+    crowd = CveFinding(cve_id="CVE-2019-15949", confidence=Confidence.POSSIBLE, cvss_score=8.8, kev=True, cwe=["CWE-78"],
+                       cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", pool=19, component="Nagios XI",
+                       exploits=[ExploitRef(edb_id="47299", title="x", source="exploit-db")])
+    assert crowd.priority[0] == 0
+    crowd.component = "port lead"
+    assert crowd.priority[0] == 1          # sixty modules default to the port: a guess, KEV or not
+    crowd.component, crowd.kev = "Nagios XI", False
+    assert crowd.priority[0] == 1
+
+
+def test_described_cve_leads_need_a_brand_like_name(monkeypatch):
+    from smap.intelligence import leads, nvd, cves as _cves
+    from smap.core.models import CveFinding, Confidence
+    monkeypatch.setattr(nvd, "search_cves", lambda name, offline=False: [{"id": "CVE-2022-35914"}] if name == "htmLawed" else [])
+    monkeypatch.setattr(_cves, "_lead_finding", lambda cid, comp, *, offline, evidence: CveFinding(cve_id=cid, confidence=Confidence.POSSIBLE, component=comp, evidence=[evidence]))
+    s = Service(80, "tcp", "http", product="Apache httpd", version="2.4.56", host_ip="10.0.0.1")
+    app = {"product": "htmLawed", "version": "1.2.5", "source": "page title"}
+    leads._described_cve_leads(s, app, offline=True)
+    assert [f.cve_id for f in s.findings] == ["CVE-2022-35914"] and app["known"] == "by description"
+    t = Service(80, "tcp", "http", product="Apache httpd", host_ip="10.0.0.1")
+    leads._described_cve_leads(t, {"product": "about", "version": ""}, offline=True)
+    assert t.findings == []

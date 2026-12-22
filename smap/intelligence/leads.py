@@ -295,6 +295,37 @@ def _bare_runtime(app: dict) -> bool:
     return (app.get("product") or "").lower().strip() in _RUNTIMES and not app.get("version")
 
 
+def _described_cve_leads(svc: Service, app: dict, *, offline: bool) -> None:
+    """An application NVD has no CPE for may still be named in CVE text:
+    htmLawed's RCE is filed under GLPI. The exact-phrase search gives the
+    records that name it; each becomes an unverified lead (KEV first, the
+    cap of MAX_LEAD_CVES), the version unjudged because there is no CPE to
+    judge it under. Brand-like names only: a plain word finds prose."""
+    name = (app.get("product") or "").strip()
+    if len(name) < 5 or not re.search(r"[A-Z0-9]|\s|[_-]", name) or re.fullmatch(r"[A-Za-z]+", name) and name.lower() in _cves._GENERIC_PRODUCT_NAMES:
+        return
+    recs = nvd.search_cves(name, offline=offline)
+    if not recs or len(recs) > 40:
+        return                          # nothing, or a word that is everywhere
+    have = {f.cve_id for f in svc.findings}
+    ids = [r.get("id") for r in recs if r.get("id") and r.get("id") not in have]
+    ids.sort(key=lambda c: 0 if cisa.is_kev(c) else 1)
+    added = 0
+    for cid in ids:
+        if added >= MAX_LEAD_CVES:
+            break
+        f = _cves._lead_finding(cid, name, offline=offline,
+                                evidence=f"NVD's text names {name}, which it files under another product; "
+                                         f"found on this port, version unjudged")
+        if f:
+            f.pool = len(ids)
+            svc.findings.append(f)
+            have.add(cid)
+            added += 1
+    if added:
+        app["known"] = "by description"
+
+
 def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -> None:
     """CVE + exploit lookup for each application found on the port. A
     candidate NVD does not know by that exact name is kept as 'seen' only."""
@@ -344,6 +375,7 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
             # NVD does not know the name, Exploit-DB may (Simple PHP Photo
             # Gallery, from a page title): its remote exploits become leads
             _app_exploit_leads(svc, app, offline=offline)
+            _described_cve_leads(svc, app, offline=offline)
             continue
         # A product that numbers releases as whole numbers (Salt 3000, then
         # 3000.1) reports a bare '3000'. Long bare numbers are otherwise read
@@ -352,6 +384,10 @@ def _enrich_apps(svc: Service, *, offline: bool, include_not_applicable: bool) -
         found, _ = _cves.discover_cves(app["product"], look, offline=offline,
                                  include_not_applicable=True, resolved=cpe)
         judged = frozenset(f.cve_id for f in found)
+        if not any(f.confidence != Confidence.NOT_APPLICABLE for f in found):
+            # a CPE with no CVEs of its own: NVD may still name the product in
+            # another product's record (htmLawed's RCE sits under GLPI)
+            _described_cve_leads(svc, app, offline=offline)
         if not include_not_applicable:
             found = [f for f in found if f.confidence != Confidence.NOT_APPLICABLE]
         for f in found:

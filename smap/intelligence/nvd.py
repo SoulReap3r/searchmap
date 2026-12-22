@@ -340,6 +340,28 @@ def fetch_cves(cpe: CPE, *, offline: bool = False, ttl: int = CVE_TTL,
     return results
 
 
+def search_cves(name: str, *, offline: bool = False) -> list[dict]:
+    """CVE records whose text names a product NVD's dictionary has no CPE
+    for (htmLawed lives inside GLPI's CVE-2022-35914): the API's exact-phrase
+    keyword search, kept to records that name it as a whole word. Cached."""
+    q = " ".join(name.split()).strip()
+    if len(q) < 4:
+        return []
+    cached = cache.get("nvdkw", q.lower(), CVE_TTL, offline=offline)
+    if cached is None:
+        if offline:
+            return []
+        try:
+            data = http.get_json(API_CVE, params={"keywordSearch": q, "keywordExactMatch": "", "resultsPerPage": 50},
+                                 headers=_headers(), min_interval=_interval(), timeout=40)
+        except http.HttpError:
+            return []
+        cached = [v["cve"] for v in data.get("vulnerabilities", [])]
+        cache.put("nvdkw", q.lower(), cached)
+    rx = re.compile(r"(?<![\w])" + re.escape(q) + r"(?![\w])", re.I)
+    return [c for c in cached if rx.search(description(c) or "")]
+
+
 def fetch_one(cve_id: str, *, offline: bool = False) -> Optional[dict]:
     cached = cache.get("nvdone", cve_id, CVE_TTL, offline=offline)
     if cached is not None:

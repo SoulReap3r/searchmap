@@ -82,6 +82,10 @@ WHATWEB_TIMEOUT = 40
 
 
 def _split_name_version(text: str) -> tuple[str, str]:
+    # 'htmLawed (1.2.5) test': a version in brackets after the name is the version
+    m = re.match(r"^(.+?)\s*[(\[]\s*v?(\d+(?:\.\d+)+)\s*[)\]]", text.strip())
+    if m and re.search(r"[A-Za-z]{3}", m.group(1)):
+        return m.group(1).strip(" -/"), m.group(2)
     # drop a trailing URL or parenthetical: 'Drupal 7 (http://drupal.org)'
     text = re.sub(r"\s*[(\[][^)\]]*[)\]]\s*$|\s+https?://\S+$", "", text.strip()).strip()
     m = _VER.match(text)

@@ -323,7 +323,10 @@ def robots_dirs(text: str, limit: int = 3) -> list[str]:
     place a box often keeps its real app. CMS furniture and files are
     skipped (files with a version go through version_files)."""
     out = []
-    for p in _PATH_TOKEN.findall(text or ""):
+    # a bare entry ('Disallow: sar2HTML', or nmap's listing of it) is a path too
+    bare = [f"/{m}/" for m in re.findall(r"(?im)^\s*(?:(?:dis)?allow:\s*)?([A-Za-z0-9][A-Za-z0-9_~-]{2,40})/?\s*$", text or "")
+            if not re.match(r"(?i)^(?:user-agent|sitemap|crawl-delay|disallow|allow|\d+ disallowed entr\w+)$", m)]
+    for p in _PATH_TOKEN.findall(text or "") + bare:
         seg = p.strip("/").split("/")[0].lower()
         last = p.rstrip("/").rsplit("/", 1)[-1]
         if not seg or seg in _ROBOTS_SKIP or "*" in p or ("." in last and not p.endswith("/")):
@@ -757,7 +760,9 @@ def fingerprint(svc: Service) -> None:
     robots = "" if vhost else svc.scripts.get("http-robots.txt", "")
     if not robots:
         rh, rb, rc = get("/robots.txt")
-        robots = rb[:8000].decode("latin-1", "replace") if rc == 200 and b"isallow" in rb else ""
+        # a real robots.txt, or any short plain-text answer (sar's is the one word 'sar2HTML')
+        robots = (rb[:8000].decode("latin-1", "replace")
+                  if rc == 200 and (b"isallow" in rb or (0 < len(rb) <= 2000 and b"<" not in rb)) else "")
     for p in version_files(robots):
         _, fb, fc = get(p)
         if not fb or fc != 200:

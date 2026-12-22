@@ -189,13 +189,13 @@ smap/
   protocols/     per-service enumeration knowledge (nxc-pointed)
   policies/      exam/lab manifest + enforcement
   reporting/     terminal (rich), json, markdown, html
-tests/           297 tests inc. real NVD fixtures for false-positive resistance
+tests/           301 tests inc. real NVD fixtures for false-positive resistance
 ```
 
 ## Tests
 
 ```bash
-python3 -m pytest tests/ -q      # 297 tests
+python3 -m pytest tests/ -q      # 301 tests
 ```
 
 Covers version ordering, **applicability against frozen real NVD records**
@@ -551,6 +551,42 @@ ranking.
   screen - the cred-chain rule is the next thing to measure; a version
   inside a downloadable zip (codetwo) and one shown only after first-run
   setup (hub) are out of a scan's reach. Batch 11 is now a seen set.
+
+- **2026-12-22 — the reading-and-chain round, and blind batch 12.** From
+  the batch-11 misses: `Remote File Read` titles are hot; a title's
+  bracketed version (`htmLawed (1.2.5) test`) is the version; a short
+  plain-text robots.txt with no `Disallow` is still read and a bare entry
+  (`sar2HTML`) is a path; an application NVD's dictionary cannot place, or
+  places under a CPE with no applicable CVEs, is looked up by NVD's
+  exact-phrase keyword search and the records that name it as a word become
+  leads (`nvd.search_cves`, `_described_cve_leads`: htmLawed's RCE is filed
+  under GLPI, OpenPLC's under openplc_v3); the **cred chain**: a port that
+  lists a curated default login for its product (`Service.default_creds`,
+  not the generic long-shot list) marks its findings `login_listed`, and a
+  login-needing bug there (PR:L, or an Exploit-DB title saying
+  'authenticated') counts as reachable for the top tier; CISA's KEV entry
+  waives the crowd guard for an application's own candidates (Nagios XI's
+  19) but not for port-default modules (60 on 9090 sank Grafana when it
+  did). Measured: corpus 151 boxes vs the pre-round run: one change,
+  MonitorsTwo 2 -> 1. Bench 20/20, 16/20. MS2 gained phpMyAdmin's setup.php
+  injection (CVE-2009-1151, real on 3.1.1) at #3, nothing lost. Batch 11,
+  now seen: top-3 2/16 -> 5/16, scan-visible 2/11 -> 5/11 (sar 1, law 1,
+  monitoring 1, clue 7). 301 tests.
+  **Blind batch 12, scored once** (`tools/corpus_b12.py`; the evaluator now
+  tolerates a check on a port the scan lacks): top-3 2/14, scan-visible
+  2/10, versions 25/45, creds 4/20, controls clean. Found: sunrise 2,
+  linkvortex 3, five86 7, greenhorn 9, jewel 57. Causes, general: a coarse
+  version (`Backdrop CMS 1`, `pChart 2.x`) makes `title_fits` reject every
+  exploit title with a fuller one (dog, kioptrix2014); `search_cves`'s
+  word boundary treats `_` as a letter so `OpenPLC_v3` records are dropped
+  (wifinetictwo); rConfig's TLS login page on 8081 is not read
+  (quackerjack); Rails' version in a Gemfile behind gitweb and Struts' in a
+  zip are beyond a scan; Pluck's authenticated upload needs a cracked
+  password, not a default. Across batches 9-12 the blind scan-visible rate
+  has stayed at 2 in 10 before each round's fixes while versions read rose
+  from 10/35 to 25/45: the reading now mostly works, and what is left is
+  ranking against genuine newer CVEs on the same port, and chains that
+  need a password the scan does not have.
 
 ## Limitations / honesty
 
