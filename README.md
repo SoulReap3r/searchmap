@@ -195,7 +195,7 @@ tests/           308 tests inc. real NVD fixtures for false-positive resistance
 ## Tests
 
 ```bash
-python3 -m pytest tests/ -q      # 317 tests
+python3 -m pytest tests/ -q      # 319 tests
 ```
 
 Covers version ordering, **applicability against frozen real NVD records**
@@ -685,6 +685,31 @@ ranking.
   `15.2.2` are version encodings the readers do not know; Grav with no
   version shown ranks Apache's 2024 mod_rewrite CVEs over the Grav
   scheduler write (astronaut 47). Seen batches are now B8-B13.
+
+- **2026-12-22 — the two B13 lessons, measured.** (1) **The sibling walk**
+  (`nvd.sibling_products`, `cves.discover_cves`): 'Confluence' resolves to
+  `atlassian:confluence`, 19 old CVEs, while 7.13.6's CVEs are filed under
+  `confluence_server` and `confluence_data_center`. When nothing under the
+  resolved short name applies to the read version, the vendor's longer
+  names that start with it (dictionary prefix match plus the products the
+  keyword CVEs name, one request each, cached a month) are fetched and each
+  record judged under the name it is filed by. Not walked when the short
+  name holds applicable records itself: `oracle:mysql` keeps its hundreds
+  and `mysql_workbench` stays another program. flu: CVE-2022-26134 from 8
+  `unverified` to #1 `!!`. (2) **Optional-module CVEs** (`models._MODULE`):
+  a bug in `mod_rewrite`, `mod_proxy` or the nginx resolver depends on
+  configuration a banner does not show, so it leaves the top tier and the
+  `!!` row - unless a Metasploit exploit module ships for it (ProFTPD
+  `mod_copy` fell 1 -> 24 without this), the module is named in the
+  service's own banner, scripts or fingerprints (Kioptrix 1's
+  `mod_ssl/2.8.4` fell 7 -> 35 without this), or an existence check said
+  present. Corpus 251 boxes against the pre-change run: 17 rank changes,
+  all up - flu 8 -> 1, nibbles 4 -> 1, sunrise 2 -> 1, shibboleth 6 -> 2,
+  clue 6 -> 2, kioptrix1 7 -> 5, busqueda and driftingblues6 6 -> 4, beep
+  18 -> 13, astronaut 46 -> 21, love 49 -> 22, jewel 56 -> 34, zino 59 ->
+  35, thefrizz 59 -> 41, three one-place moves. B13 top-3 3/13 -> 4/13,
+  scan-visible across the blind batches 22/58 -> 25/58, versions and creds
+  unchanged. B13 is seen from here. 319 tests.
 
 ## Limitations / honesty
 

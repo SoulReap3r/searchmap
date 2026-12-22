@@ -66,3 +66,24 @@ def test_an_absent_check_takes_the_go_first_mark_away():
     assert f.go_first and f.priority[0] == -1
     f.check = "absent"
     assert not f.go_first and f.priority[0] == 3
+
+
+
+def test_module_cve_leaves_top_tier_unless_shipped_or_seen():
+    from smap.core.models import CveFinding, Confidence, ExploitRef
+    def row(desc, **kw):
+        f = CveFinding(cve_id="CVE-2024-38475", confidence=Confidence.CONFIRMED, cvss_score=9.1,
+                       cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", description=desc)
+        for k, v in kw.items():
+            setattr(f, k, v)
+        return f
+    core = row("Out-of-bounds write in Apache HTTP Server core allows remote code execution")
+    mod = row("Improper escaping of output in mod_rewrite in Apache HTTP Server 2.4.59 and earlier allows code execution")
+    assert core.priority[0] == 0 and mod.priority[0] == 1
+    shipped = row(mod.description, exploits=[ExploitRef(title="x", source="Metasploit", is_metasploit=True, verified=True,
+                                                        path="exploit/multi/http/x")])
+    assert shipped.priority[0] <= 0
+    seen = row(mod.description, module_seen=True)
+    assert seen.priority[0] == 0
+    present = row(mod.description, check="present")
+    assert present.priority[0] <= 0

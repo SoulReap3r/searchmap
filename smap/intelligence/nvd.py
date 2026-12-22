@@ -309,6 +309,50 @@ def _resolve_app_exact(name: str, version: str = "", *, offline: bool = False) -
     return None
 
 
+def sibling_products(cpe: CPE, *, offline: bool = False, limit: int = 4) -> list[str]:
+    """The vendor's longer product names that start with this one: NVD files
+    Confluence's CVEs under atlassian:confluence_server and
+    confluence_data_center while the dictionary resolves 'Confluence' to
+    atlassian:confluence (one 2005 CVE). Two sources, each one request,
+    cached a month: the dictionary's prefix match (first page) and the
+    products named in the configurations of CVEs that mention the name."""
+    if cpe.vendor in ("", "*") or "_" in cpe.product or len(cpe.product) < 4:
+        return []
+    key = f"{cpe.part}:{cpe.vendor}:{cpe.product}"
+    cached = cache.get("cpesiblings", key, CPE_TTL, offline=offline)
+    if cached is not None:
+        return cached
+    if offline:
+        return []
+    found: dict[str, int] = {}
+    prefix = f"{cpe.part}:{cpe.vendor}:{cpe.product}_"
+    try:
+        data = http.get_json(API_CPE, params={"cpeMatchString": f"cpe:2.3:{prefix}*", "resultsPerPage": 200},
+                             headers=_headers(), min_interval=_interval(), timeout=30)
+        for p in data.get("products", []):
+            parts = p["cpe"]["cpeName"].split(":")
+            if len(parts) > 4 and parts[3] == cpe.vendor and parts[4].startswith(cpe.product + "_"):
+                found[parts[4]] = found.get(parts[4], 0) + 1
+    except (http.HttpError, KeyError, TypeError):
+        pass
+    try:
+        data = http.get_json(API_CVE, params={"keywordSearch": cpe.product.replace("_", " "), "resultsPerPage": 100},
+                             headers=_headers(), min_interval=_interval(), timeout=40)
+        for v in data.get("vulnerabilities", []):
+            for conf in v.get("cve", {}).get("configurations", []):
+                for node in conf.get("nodes", []):
+                    for m in node.get("cpeMatch", []):
+                        parts = m.get("criteria", "").split(":")
+                        if len(parts) > 4 and parts[2] == cpe.part and parts[3] == cpe.vendor \
+                                and parts[4].startswith(cpe.product + "_"):
+                            found[parts[4]] = found.get(parts[4], 0) + 1
+    except (http.HttpError, KeyError, TypeError):
+        pass
+    out = [p for p, _ in sorted(found.items(), key=lambda kv: -kv[1])][:limit]
+    cache.put("cpesiblings", key, out)
+    return out
+
+
 def fetch_cves(cpe: CPE, *, offline: bool = False, ttl: int = CVE_TTL,
                max_pages: int = 4) -> list[dict]:
     """Return raw NVD CVE objects whose configurations reference this

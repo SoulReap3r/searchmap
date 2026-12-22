@@ -186,6 +186,30 @@ def enrich_service(svc: Service, *, offline: bool = False,
     Exploit-DB hits that may predate CVE tagging, e.g. vsftpd backdoor).
     Runs the passes in a fixed order and tags each finding with the pass
     that made it (CveFinding.made_by)."""
+    _enrich_service(svc, offline=offline, include_not_applicable=include_not_applicable)
+    _mark_modules_seen(svc)
+
+
+def _mark_modules_seen(svc: Service) -> None:
+    """A CVE in an optional module ranks lower unless the scan saw the module
+    loaded: 'Apache/1.3.20 (Unix) mod_ssl/2.8.4' names mod_ssl in the banner,
+    so its CVEs are judged like the core's (models.priority, _MODULE)."""
+    from ..core.models import _MODULE
+    seen = " ".join([svc.product or "", svc.version or "", svc.extrainfo or "", svc.reply or ""]
+                    + [str(v) for v in svc.scripts.values()]
+                    + [str(fp.get("line", "")) + " " + str(fp.get("server", "")) for fp in svc.fingerprints]).lower()
+    if not seen:
+        return
+    for f in svc.findings:
+        if f.module_seen:
+            continue
+        mods = {m.lower() for m in _MODULE.findall(f.description or "")}
+        if mods and any(m in seen for m in mods):
+            f.module_seen = True
+
+
+def _enrich_service(svc: Service, *, offline: bool = False,
+                    include_not_applicable: bool = False) -> None:
     from . import creds
     from ..fingerprint import evidence
     # what nmap itself carried beyond product and version, and the replies it

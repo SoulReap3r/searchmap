@@ -169,3 +169,26 @@ def test_described_cve_leads_need_a_brand_like_name(monkeypatch):
     t = Service(80, "tcp", "http", product="Apache httpd", host_ip="10.0.0.1")
     leads._described_cve_leads(t, {"product": "about", "version": ""}, offline=True)
     assert t.findings == []
+
+
+
+def test_sibling_products_from_dictionary_and_configurations(monkeypatch):
+    from smap.intelligence import nvd
+    from smap.core import cache, http
+    from smap.core.cpe import CPE
+    monkeypatch.setattr(cache, "get", lambda *a, **k: None)
+    monkeypatch.setattr(cache, "put", lambda *a, **k: None)
+    def fake(url, params=None, **kw):
+        if url == nvd.API_CPE:
+            return {"products": [{"cpe": {"cpeName": "cpe:2.3:a:atlassian:confluence_server:7.13.6:*:*:*:*:*:*:*"}},
+                                 {"cpe": {"cpeName": "cpe:2.3:a:atlassian:confluence_server:7.13.7:*:*:*:*:*:*:*"}},
+                                 {"cpe": {"cpeName": "cpe:2.3:a:refinedwiki:confluence_theme:1.0:*:*:*:*:*:*:*"}}]}
+        return {"vulnerabilities": [{"cve": {"configurations": [{"nodes": [{"cpeMatch": [
+            {"criteria": "cpe:2.3:a:atlassian:confluence_data_center:*:*:*:*:*:*:*:*"},
+            {"criteria": "cpe:2.3:a:atlassian:confluence_server:*:*:*:*:*:*:*:*"},
+            {"criteria": "cpe:2.3:a:atlassian:jira:*:*:*:*:*:*:*:*"}]}]}]}}]}
+    monkeypatch.setattr(http, "get_json", fake)
+    sibs = nvd.sibling_products(CPE("a", "atlassian", "confluence", "*"))
+    assert sibs == ["confluence_server", "confluence_data_center"]
+    assert nvd.sibling_products(CPE("a", "atlassian", "confluence_server", "*")) == []   # already the long name
+    assert nvd.sibling_products(CPE("a", "*", "confluence", "*")) == []                  # no vendor to walk

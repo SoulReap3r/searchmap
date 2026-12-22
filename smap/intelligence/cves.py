@@ -75,13 +75,35 @@ def discover_cves(product: str, version: str = "", *, offline: bool = False,
         pairs += [(c, short) for c in nvd.fetch_cves(short.with_version("*"), offline=offline)
                   if c.get("id") not in ids]
     findings: list[CveFinding] = []
+    applicable = 0
     for cve, judge in pairs:
         f = assess(cve, judge, build_label=build_label, any_vendor=any_vendor)
         if f is None:
             continue
+        if f.confidence != Confidence.NOT_APPLICABLE:
+            applicable += 1
         if f.confidence == Confidence.NOT_APPLICABLE and not include_not_applicable:
             continue
         findings.append(f)
+    # and the reverse of the short-name read: the short name resolved
+    # (atlassian:confluence, 19 old CVEs) while this version's CVEs sit under
+    # the vendor's longer names (confluence_server, confluence_data_center).
+    # Walked only when nothing under the short name applies to the version:
+    # oracle:mysql holds its own hundreds, and mysql_workbench is another
+    # program. Each record is judged under the name it is filed by.
+    if match_version and not applicable and "_" not in cpe.product and cpe.vendor != "*" and not use_only:
+        have_ids = {c.get("id") for c, _ in pairs}
+        for sib in nvd.sibling_products(cpe, offline=offline):
+            long = _CPE(cpe.part, cpe.vendor, sib, cpe.version)
+            for cve in nvd.fetch_cves(long.with_version("*"), offline=offline):
+                if cve.get("id") in have_ids:
+                    continue
+                have_ids.add(cve.get("id"))
+                f = assess(cve, long, build_label=build_label, any_vendor=any_vendor)
+                if f is None or (f.confidence == Confidence.NOT_APPLICABLE and not include_not_applicable):
+                    continue
+                pairs.append((cve, long))
+                findings.append(f)
     # Grype's offline database (the same NVD ranges, matched locally). By
     # default it fills in where the NVD route had nothing for the product
     # (empty offline cache, NVD down, a CPE its search cannot find); in "on"

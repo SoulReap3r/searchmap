@@ -11,6 +11,11 @@ from typing import Optional
 # a crowd (88 version-unknown Tomcat CVEs), not a lead; see CveFinding.pool.
 LEAD_POOL_MAX = 5
 
+# a bug in an optional module of the server (mod_rewrite, mod_proxy, the
+# nginx resolver): whether it is loaded and how it is configured is not in
+# a banner, so the version fitting proves less than it does for the core
+_MODULE = re.compile(r"\bmod_[a-z0-9_]+\b|\bnginx resolver\b", re.I)
+
 _CONDITION = re.compile(
     r"\bwhen\b[^.]{0,80}\b(?:is|are)\s+(?:used|enabled|configured|set)|non-default|not the default|"
     r"only (?:when|if|on)\b|\bif\b[^.]{0,60}\b(?:is|are)\s+(?:enabled|configured|forwarded|used)|"
@@ -260,6 +265,7 @@ class CveFinding:
     # 'addon', 'nse', 'smb-os', 'guess'): tools/eval_corpus.py counts hits per
     # pass so a rule that never fires on blind data can be seen and removed
     made_by: str = ""
+    module_seen: bool = False     # the optional module the CVE names is in the banner (mod_ssl/2.8.4)
 
     @property
     def client_side(self) -> bool:
@@ -343,7 +349,9 @@ class CveFinding:
                 # a Metasploit exploit module, or the KEV list
                 and any(e.runnable for e in self.exploits)
                 and (self.kev or any(e.is_metasploit for e in self.exploits))
-                and not _CONDITION.search(self.description or ""))
+                and not _CONDITION.search(self.description or "")
+                and (self.check in ("present", "vulnerable") or self.module_seen or not _MODULE.search(self.description or "")
+                     or any(e.is_metasploit and e.path.startswith("exploit") for e in self.exploits)))
 
     @property
     def priority(self) -> tuple:
@@ -383,6 +391,19 @@ class CveFinding:
             tier = 1                       # needs a login and there is nothing to run
         if tier == 0 and self.confidence == Confidence.PROBABLE and not usable and _CONDITION.search(self.description or ""):
             tier = 1                       # one-ended range plus a stated precondition
+        # an optional server module (mod_rewrite, mod_proxy): whether it is
+        # loaded and how it is configured is not in a banner. A Metasploit
+        # exploit module is the exemption - mod_copy's RCE ships one, the
+        # 2024 mod_rewrite CVEs do not (measured 2026-12-22: without the
+        # exemption ProFTPD 1.3.5 fell 1 -> 24; with it nibbles 4 -> 1,
+        # shibboleth 6 -> 2, love 50 -> 22, beep 18 -> 13 and nothing lost)
+        # exemption - mod_copy's RCE ships one, the 2024 mod_rewrite CVEs do
+        # not - and so is the module named in the banner itself
+        # (Apache 1.3.20 mod_ssl/2.8.4: the scan saw it loaded).
+        msf_exploit = any(e.is_metasploit and e.path.startswith("exploit") for e in self.exploits)
+        if tier == 0 and self.check not in ("present", "vulnerable") and not msf_exploit and not self.module_seen \
+                and _MODULE.search(self.description or ""):
+            tier = 1
         if (tier == 1 and self.confidence == Confidence.POSSIBLE and not self.weak and usable
                 # one of a crowd of candidates is not a lead - unless CISA singled it
                 # out AND it is an application's own candidate (Nagios XI's 19); a
