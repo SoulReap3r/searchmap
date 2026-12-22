@@ -79,12 +79,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _http_get(url: str, host: str = "", timeout: float = 0, method: str = "GET"):
+def _http_get(url: str, host: str = "", timeout: float = 0, method: str = "GET", ua: str = ""):
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect)
-    headers = {"User-Agent": "searchmap"}
+    headers = {"User-Agent": ua or "searchmap"}
     if host:
         headers["Host"] = host
     req = urllib.request.Request(url, headers=headers, method=method)
@@ -641,6 +641,9 @@ def fingerprint(svc: Service) -> None:
         h_, b_, c_, _, _ = fetch(svc, path, vhost)
         return h_, b_, c_
 
+    pages_seen: dict = {}            # path -> html, for the loot reader
+    svc._pages = pages_seen
+
     if vhost:
         svc.fingerprints.append({"source": "vhost", "host": vhost})
         note = (f"the site answers as {vhost}: add '{svc.host_ip} {vhost}' to /etc/hosts to browse it; "
@@ -649,6 +652,7 @@ def fingerprint(svc: Service) -> None:
         if note not in svc.notes:
             svc.notes.append(note)
     text = body.decode("latin-1", "replace")
+    pages_seen["/"] = text
     title_m = re.search(r"<title[^>]*>([^<]{1,160})</title>", text, re.I)
     title = title_m.group(1).strip() if title_m else ""
     # a landing page that only redirects by script or meta refresh: read the
@@ -662,6 +666,7 @@ def fingerprint(svc: Service) -> None:
         if b2:
             second = (h2, b2)
             t2 = b2.decode("latin-1", "replace")
+            pages_seen[path2] = t2
             m2 = re.search(r"<title[^>]*>([^<]{1,160})</title>", t2, re.I)
             title = (m2.group(1).strip() if m2 else "") or title
             text = text + "\n" + t2
@@ -751,6 +756,7 @@ def fingerprint(svc: Service) -> None:
         lh, lb, lc = get(p)
         if lc != 200 or not lb:
             continue
+        pages_seen[p] = lb.decode("latin-1", "replace")
         t_, _ = read_page(svc, lh, lb, f" at {p} (linked from /)")
         wappalyze(svc, lh, lb, base + p)
         svc.fingerprints.append({k: v for k, v in {"source": "linked page", "url": base + p, "title": t_}.items() if v})
@@ -763,6 +769,13 @@ def fingerprint(svc: Service) -> None:
         # a real robots.txt, or any short plain-text answer (sar's is the one word 'sar2HTML')
         robots = (rb[:8000].decode("latin-1", "replace")
                   if rc == 200 and (b"isallow" in rb or (0 < len(rb) <= 2000 and b"<" not in rb)) else "")
+        if not robots:
+            # a robots.txt served only to crawlers (Inclusiveness answers Googlebot alone)
+            gh, gb, gc = _http_get(f"{_url(svc)}/robots.txt", vhost, ua="Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
+            if gc == 200 and gb and (b"isallow" in gb or (0 < len(gb) <= 2000 and b"<" not in gb)):
+                robots = gb[:8000].decode("latin-1", "replace")
+                svc.notes.append("robots.txt answers only a search-engine User-Agent (fetched as Googlebot)")
+    svc._robots = robots
     for p in version_files(robots):
         _, fb, fc = get(p)
         if not fb or fc != 200:
@@ -779,6 +792,7 @@ def fingerprint(svc: Service) -> None:
     for p in robots_dirs(robots):
         dh, db, dc = get(p)
         if dc == 200 and db:
+            pages_seen[p] = db.decode("latin-1", "replace")
             t_, _ = read_page(svc, dh, db, f" at {p} (robots.txt)")
             wappalyze(svc, dh, db, base + p)
             svc.fingerprints.append({k: v for k, v in {"source": "robots.txt dir", "url": base + p,

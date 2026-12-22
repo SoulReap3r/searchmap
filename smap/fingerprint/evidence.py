@@ -133,6 +133,42 @@ def mine(svc: Service, text: str, where: str) -> list:
     return out
 
 
+def mine_names(svc: Service, names: list[str], where: str, *, offline: bool = False) -> list[str]:
+    """Names with no version from a source that states products outright (a
+    process path, a service name): kept as apps when Exploit-DB writes
+    exploits for them, Wappalyzer or NVD's dictionary knows them. Returns the
+    names kept."""
+    from ..intelligence import nvd
+    from . import apps
+    known = _known_names()
+    kept, asked = [], 0
+    for name in names[:12]:
+        low = name.lower()
+        if len(name) < 4 or low in STOP or _hexish(name) or re.fullmatch(r"[a-z]+", name) and low not in known:
+            if not (re.fullmatch(r"[a-z]+", name) and len(name) >= 6 and _exploit_titles_name(name)):
+                continue
+        words = set(low.split())
+        # 'Desktop Central' after 'ManageEngine Desktop Central' is the same product
+        if any(a["product"].lower() == low or words <= set(a["product"].lower().split()) for a in svc.apps):
+            continue
+        why = ""
+        if low in known or low.replace(" ", "-") in known:
+            why = "Wappalyzer knows it"
+        elif _exploit_titles_name(name):
+            why = "Exploit-DB has exploits for it"
+        elif asked < MAX_DICTIONARY and len(name) >= 5:
+            asked += 1
+            if nvd.exact_match(name, offline=offline):
+                why = "NVD's dictionary knows it"
+        if not why:
+            continue
+        before = len(svc.apps)
+        apps.add_app(svc, name, "", f"{where} ({why})")
+        if len(svc.apps) > before:
+            kept.append(name)
+    return kept
+
+
 def _known_names() -> set:
     try:
         from . import wappalyzer

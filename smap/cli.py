@@ -444,6 +444,23 @@ def _analyse_host(h, run: _Run) -> None:
         svc = snmp.to_service(h.ip, state, descr)
         if svc:
             h.services.append(svc)
+            if state == "open":
+                # the process list is where lab boxes keep their hints
+                procs = snmp.walk_processes(h.ip)
+                if procs:
+                    from .discovery import loot as _loot
+                    from .fingerprint import evidence as _evidence
+                    notable = snmp.notable_processes(procs)
+                    svc.notes.append(f"SNMP lists {len(procs)} processes (hrSWRun)" +
+                                     (": " + " · ".join(n[:60] for n in notable[:8]) if notable else ""))
+                    _evidence.mine(svc, "\n".join(procs), "SNMP process list")
+                    h._proc_brands = snmp.brands_from_processes(procs)
+                    for ln in notable:
+                        if re.search(r"/home/|/opt/|/srv/|/tmp/|C:\\\\Users", ln):
+                            h.loot.append({"where": f"snmp://{h.ip} hrSWRun", "kind": "process path", "note": ln[:120]})
+                    for u in _loot.users_from_text("\n".join(procs)):
+                        h.users.setdefault(u, "SNMP process list")
+                    run.say(f"[i] {h.ip} SNMP process list: {len(procs)} processes, {len(notable)} notable")
         run.used.add("snmp-check")
     lap("snmp")
     # stage 1c' — UDP 623: a BMC answers an RMCP ping and leaks its hashes
@@ -528,7 +545,61 @@ def _analyse_host(h, run: _Run) -> None:
                             "raft-medium-directories.txt")
                     if hint not in s_.notes:
                         s_.notes.append(hint)
+    # software the process list named (SNMP hrSWRun) that no port's page did:
+    # Desktop Central behind an Apache that answers 503. Judged by name against
+    # Exploit-DB / NVD; attached to the web ports that name only their server,
+    # else to the SNMP port that saw it.
+    brands = getattr(h, "_proc_brands", [])
+    # what a port already names (Elasticsearch on 9200) needs no second home
+    named = {w for s_ in h.services for n_ in [s_.product or ""] + [x["product"] for x in s_.apps]
+             for w in re.findall(r"[a-z0-9]+", n_.lower()) if len(w) >= 4}
+    brands = [b for b in brands if not set(re.findall(r"[a-z0-9]+", b.lower())) <= named]
+    if brands:
+        from .fingerprint import evidence as _evidence
+        from .fingerprint import apps as _apps
+        _server = re.compile(r"(?i)^(?:apache(?: httpd)?|httpd|nginx|microsoft (?:iis|httpapi)(?: httpd)?|iis|"
+                             r"lighttpd|https?|http|jetty|apache tomcat(?:/coyote)?(?: jsp engine)?|tomcat|node\.js|"
+                             r"gunicorn|werkzeug|uvicorn|golang net/http|indy httpd)\s*[\d.]*$")
+        generic = [s_ for s_ in h.services if web.is_web(s_) and not s_.apps and _server.match(s_.product or "")]
+        # the ports that answer with an error page (503 while the app is down)
+        # are where a product nobody could fingerprint lives; take those alone
+        # when there are any
+        errs = [s_ for s_ in generic if re.search(r"^\s*(?:5\d\d|40[03])\b|service unavailable|bad request|forbidden",
+                                                  (s_.scripts.get("http-title", "") or "").lower())]
+        generic = errs or generic
+        targets = generic or [s_ for s_ in h.services if s_.port == 161 and s_.proto == "udp"]
+        kept = []
+        for t in targets[:4]:
+            kept = _evidence.mine_names(t, brands, "seen running in the SNMP process list", offline=a.offline) or kept
+            if kept and t is targets[0]:
+                t.notes.append("runs on this host per SNMP hrSWRun, port not confirmed: " + ", ".join(kept))
+        if kept:
+            run.say(f"[i] {h.ip} SNMP process list names software: {', '.join(kept)}")
     lap("web")
+
+    # stage 2b — loot a scan can reach without a password: robots-named files,
+    # directory listings, HTML comments, anonymous FTP, null-session SMB
+    if run.fp and policy.allows("anon_listing"):
+        from .discovery import loot as _loot
+        run.doing(h.ip, "loot")
+        for s_ in services:
+            if web.is_web(s_) and getattr(s_, "_pages", None) is not None:
+                vh = next((f.get("host") for f in s_.fingerprints if f.get("source") == "vhost"), "")
+                _loot.http_loot(h, s_, lambda p, s_=s_, vh=vh: web.fetch(s_, p, vh)[:3], s_._pages,
+                                getattr(s_, "_robots", ""), web._url(s_))
+        for s_ in services:
+            if (s_.name or "").lower() == "ftp" and s_.proto == "tcp":
+                before = len(h.loot)
+                if _loot.ftp_anon(h, h.ip, s_.port):
+                    s_.notes.append("anonymous FTP login works; what it holds is in the LOOT section"
+                                    if len(h.loot) > before else
+                                    "anonymous FTP login works but lists nothing worth reading (empty, or only plain files)")
+        if any(s_.port == 445 and s_.proto == "tcp" for s_ in services):
+            _loot.smb_null(h, h.ip)
+        if h.loot or h.users:
+            run.say(f"[i] {h.ip} loot: {len(h.loot)} item(s), users seen: {', '.join(sorted(h.users)[:8]) or 'none'}")
+        run.used.add("loot")
+    lap("loot")
 
     # operator overrides: the version you read off the box beats the banner
     for line in apply_overrides(services, a.overrides, hits=run.hits):
@@ -572,6 +643,30 @@ def _analyse_host(h, run: _Run) -> None:
                                           else "checked, behind a login: ") + f.check_evidence)
         run.used.add("existence-checks")
         lap("checks")
+    # stage 3c' — lab profile: one try of the documented default login per database
+    if policy.allows("default_logins"):
+        from .discovery import logins
+        from .intelligence import creds as _creds
+        for s_ in services:
+            hits = logins.for_service(s_)
+            notes = [x for x in hits if x.startswith("BLOCKED:")]
+            hits = [x for x in hits if not x.startswith("BLOCKED:")]
+            for n_ in notes:
+                s_.notes.append(n_[len("BLOCKED: "):])
+                run.say(f"[!] {h.ip}:{s_.port} {n_}")
+            if hits:
+                s_.creds_tested = hits + s_.creds_tested
+                run.say(f"[i] {h.ip}:{s_.port} default login works: {hits[0]}")
+        if not a.creds_test:
+            webs = [s_ for s_ in services if web.is_web(s_) and s_.default_creds and s_.default_creds_source != _creds.GENERIC_SOURCE]
+            for s_ in webs[:6]:
+                run.doing(h.ip, f"changeme {s_.port}")
+                got = _creds.test_login(f"{'https' if web.is_tls(s_) else 'http'}://{s_.host_ip}:{s_.port}")
+                if got:
+                    s_.creds_tested = got + s_.creds_tested
+                    run.say(f"[i] {h.ip}:{s_.port} changeme: {got[0][:80]}")
+        lap("default logins")
+
     # stage 3c — lab profile: Metasploit check methods on what is still open
     if policy.allows("msf_check"):
         from .correlation import msfcheck

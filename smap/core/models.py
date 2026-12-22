@@ -523,6 +523,10 @@ class Host:
     os: str = ""
     services: list[Service] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # discovery/loot.py: files and shares reachable without a password, and
+    # the usernames read off pages, listings, shares and SNMP
+    loot: list = field(default_factory=list)
+    users: dict = field(default_factory=dict)
 
 
 @dataclass

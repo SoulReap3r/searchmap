@@ -198,7 +198,13 @@ def _impact_label(f) -> Text:
 def _need_col(f, svc) -> str:
     """Prereq + the default creds to try when the finding needs them."""
     base = _short_prereq(f)
-    if "needs creds" in base and svc is not None and svc.default_creds:
+    if svc is not None and svc.default_creds and (
+            "needs creds" in base
+            # the bug IS the default login, or sits behind one the port lists
+            # (FreeSWITCH's ClueCon, H2's blank sa): say the cred on the row
+            or (getattr(f, "login_listed", False) and re.search(
+                r"(?i)default (?:password|credential|login)|password|authenticat|login|credential|event socket",
+                (f.description or "") + " " + " ".join(e.title for e in f.exploits[:3])))):
         base += f"  → try {_fmt_cred(svc.default_creds[0])}"
     return base
 
@@ -603,6 +609,41 @@ def _creds_tier(svc: Service) -> int:
     return 3                                      # generic umbrella rows
 
 
+_LOOT_STYLE = {"private key?": "bold red", "PRIVATE KEY": "bold red", "password file": "bold red", "database": "red",
+               "archive": "dark_orange3", "backup": "dark_orange3", "config": "dark_orange3", "wordlist": "yellow",
+               "log": "yellow", "note": "yellow", "hidden directory": "yellow", "hidden": "yellow",
+               "share readable without a login": "cyan", "HTML comment": "yellow", "process path": "yellow"}
+
+
+def _loot_block(c: Console, h, max_rows: int = 14) -> None:
+    """Per host: what a scan reached without a password, and the users it read."""
+    if not getattr(h, "loot", None) and not getattr(h, "users", None):
+        return
+    from ..discovery import loot as _loot
+    _label(c, "LOOT", "[dim]files and shares reachable with no password · read these before any exploit[/]")
+    rows = list(h.loot)
+    hot = lambda r: 0 if re.search(r"(?i)private key|password file|shadow|credential|decodes|hash", r["kind"] + " " + r["note"]) else 1
+    rows.sort(key=hot)
+    if rows:
+        t = Table(box=_DOT_HEAD, padding=(0, 1), expand=False, show_edge=False, pad_edge=False)
+        t.add_column("where", style="cyan", no_wrap=True, overflow="ellipsis", max_width=56)
+        t.add_column("kind", no_wrap=True)
+        t.add_column("what it holds", overflow="ellipsis", no_wrap=True, max_width=72)
+        for r in rows[:max_rows]:
+            style = "bold red" if hot(r) == 0 else _LOOT_STYLE.get(r["kind"], "white")
+            t.add_row(r["where"], Text(r["kind"], style=style), r["note"])
+        c.print(Padding(t, (0, 0, 0, 4)))
+        if len(rows) > max_rows:
+            c.print(f"      [dim]+{len(rows) - max_rows} more (--format html / json)[/]")
+    if h.users:
+        users = sorted(h.users)
+        c.print(f"    [bold]users seen[/]  {', '.join(users[:12])}{' …' if len(users) > 12 else ''}"
+                f"  [dim]({'; '.join(f'{u}: {h.users[u]}' for u in users[:3])})[/]")
+        line = _loot.hydra_line(h)
+        if line:
+            c.print(f"    [bold]try[/]  {line}")
+
+
 def _creds_block(c: Console, h, max_rows: int = 8) -> None:
     """Per host: which ports have creds to try, strongest first, so the
     "work credentials next" advice has the list right under it."""
@@ -757,6 +798,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
                 c.print(f"\n  [bold cyan]{h.ip}[/]")
                 _go_first_creds(c, h)
                 _creds_block(c, h)
+                _loot_block(c, h)
         c.print()
         return
 
@@ -766,6 +808,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
             c.print(f"\n  [bold cyan]{h.ip}[/]  [dim]— no version-matched CVEs; enumerate {svcs}[/]")
             _go_first_creds(c, h)
             _creds_block(c, h)
+            _loot_block(c, h)
             continue
         top = finds[0]
         shell = next((s for s in h.services if s.access), None)
@@ -811,6 +854,7 @@ def _summary(c: Console, result: ScanResult, per_host: int = 10, verbose: bool =
         if len(finds) > per_host:
             c.print(f"    [dim]… +{len(finds)-per_host} more on this host (-v / --format html)[/]")
         _creds_block(c, h)
+        _loot_block(c, h)
     if dos_hidden:
         c.print(f"\n  [dim]{dos_hidden} DoS-only finding(s) left out - no shell in them and off-limits on the exam (-v lists them last)[/]")
     _key(c)

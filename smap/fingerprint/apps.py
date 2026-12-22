@@ -275,7 +275,8 @@ def from_reply(svc: Service) -> None:
 
 _EXTRA_NOISE = re.compile(
     r"^(protocol|ubuntu|debian|centos|red hat|fedora|freebsd|win(32|64)|unix|workgroup|\(|access denied|"
-    r"unauthorized|ssl|tls|rpc #|status \d|allowed|open|closed)|^[\d. ;:()-]*$", re.I)
+    r"unauthorized|ssl|tls|rpc #|status \d|allowed|open|closed|blocked|host .* is|too many|refused|denied|"
+    r"error|not allowed|unavailable|forbidden)|^[\d. ;:()-]*$", re.I)
 
 
 def from_extrainfo(svc: Service) -> None:

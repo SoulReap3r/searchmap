@@ -15,6 +15,8 @@ capabilities:
   ipmi_probe:         "one RMCP presence ping to UDP 623 (the probe nmap -sU sends)"
   nmap_cve_scripts:   "nmap NSE vuln/vulners scripts"
   msf_check:          "Metasploit module check methods on the top candidates (detection logic, no payload; some send malformed requests)"
+  anon_listing:       "anonymous FTP login + listing, null-session SMB share listing, reading small files they expose (enumeration, nothing written)"
+  default_logins:     "one attempt of the documented default login per database service, and changeme on web logins that list defaults (no spraying)"
   nuclei:             "nuclei automated scanner (templates can trigger the bug)"
   nikto:              "nikto web scanner"
   cred_spray:         "automated credential spraying/guessing"
@@ -23,12 +25,12 @@ capabilities:
 profiles:
   exam:
     description: "Default. Enumeration + external research only; operator runs every exploit by hand."
-    allowed:   [nvd_lookup, kev, searchsploit, active_fingerprint, nmap_service_scan, snmp_probe, ipmi_probe, web_enum]
+    allowed:   [nvd_lookup, kev, searchsploit, active_fingerprint, nmap_service_scan, snmp_probe, ipmi_probe, web_enum, anon_listing]
     flagged:   [nmap_cve_scripts]   # permitted but some NSE vuln scripts are intrusive — opt in with --cve
     denied:    [nuclei, nikto, cred_spray, exploit_exec]
   lab:
     description: "Opt-in. Adds automated scanners against explicitly authorized lab targets."
     allowed:   [nvd_lookup, kev, searchsploit, active_fingerprint, nmap_service_scan,
-                nmap_cve_scripts, nuclei, nikto, snmp_probe, ipmi_probe, web_enum, msf_check]
+                nmap_cve_scripts, nuclei, nikto, snmp_probe, ipmi_probe, web_enum, msf_check, anon_listing, default_logins]
     flagged:   [cred_spray]
     denied:    [exploit_exec]        # even in lab mode, searchmap never auto-exploits

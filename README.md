@@ -176,7 +176,7 @@ are left unversioned rather than guessed.
 ```
 smap/
   core/          versioning, cpe, models, cache, http
-  discovery/     nmap run + XML ingest, NTLM build reader, snmp + ipmi UDP checks, nse/ (our nmap scripts)
+  discovery/     nmap run + XML ingest, NTLM build reader, snmp (+ process walk) + ipmi UDP checks, loot (anonymous FTP / null SMB / robots-named files / listings / HTML comments), logins (lab default logins), nse/ (our nmap scripts)
   data/          distro_versions.json (stock package versions per Ubuntu/Debian release)
   fingerprint/   active HTTP/TLS probing + product signatures, Wappalyzer, web (pages, probes),
                  evidence (the miner: every name+version pair in fetched text, judged)
@@ -195,7 +195,7 @@ tests/           308 tests inc. real NVD fixtures for false-positive resistance
 ## Tests
 
 ```bash
-python3 -m pytest tests/ -q      # 308 tests
+python3 -m pytest tests/ -q      # 317 tests
 ```
 
 Covers version ordering, **applicability against frozen real NVD records**
@@ -632,6 +632,46 @@ ranking.
   CVE-2014-3120 `vulnerable` at #1, Jenkins present, the Groovy sandbox
   bypass (CVE-2015-1427) `absent` on 1.1.1, Tomcat PUT `absent`, 4 s for
   ten checks on 42 services. 308 tests.
+
+- **2026-12-22 — the loot round: what the lab notes said the tool never
+  looked at.** Sixty-four Proving Grounds write-ups, classified by what the
+  foothold actually was: a known CVE 21, a default or guessable login 19,
+  **loot reachable with no password 13**, a wordlist-only path 12, a custom
+  injection 10. The tool went after the first two and never the third, so
+  (`discovery/loot.py`, capability `anon_listing`, exam and lab): anonymous
+  FTP with hidden files two levels deep and the small interesting files
+  read; null-session SMB shares listed and small files pulled; files
+  robots.txt names fetched; directory listings read; HTML comments kept
+  only when they say something about a secret (`the database password is
+  set to blank`, `TODO remove test login: bob`), not a template's layout
+  notes. Each item is classified by name and content (private key, passwd,
+  hashes, credential-shaped lines, base64 that decodes to one) and lands in
+  a **LOOT** block under the host with the users it named and a ready
+  hydra line. Users come only from emails (mailing lists and vendors' own
+  addresses in bundled docs skipped: `users@tomcat.apache.org`,
+  `craigmcc@apache.org`), `/home/<name>` paths, explicit `user: name` /
+  `logged in as name`, and a zip named after a person. **SNMP process
+  walk** (`hrSWRunName` + parameters): the notable processes are noted,
+  paths under /home, /opt or a profile become loot rows, and the product a
+  path states (`C:/ManageEngine/DesktopCentral_Server/...`) is judged by
+  name against Exploit-DB / NVD (`evidence.mine_names`) and attached to the
+  web ports that answer only an error page - Desktop Central on
+  Metasploitable 3 sits behind an Apache that serves 503, so no page could
+  ever name it; now 8020 carries its exploits and its default login. A
+  `/robots.txt` that returns nothing is asked once more as Googlebot.
+  **Default logins** (`discovery/logins.py`, lab only): one try each of the
+  documented defaults on MySQL and PostgreSQL, changeme's web logins on
+  ports with curated creds; a MySQL that has blocked our address
+  (`max_connect_errors`, which banner probes trip) is reported as such
+  rather than silently untested, and nmap's `blocked - too many connection
+  errors` extrainfo is no longer taken as an application. Credential-gated
+  rows carry the cred inline (`→ try tomcat:tomcat`). Live: MS2 - the
+  one HTML comment worth reading (the blank database password hint), the
+  anonymous FTP that holds nothing says so; MS3 - 40 processes, Desktop
+  Central named from the process list and put on the 503 port 8020, MySQL
+  `root:(blank)` answered `select 1` (and, after enough scans, the blocked
+  note instead). Corpus ranks
+  unchanged. 317 tests.
 
 ## Limitations / honesty
 
