@@ -672,6 +672,19 @@ ranking.
   `root:(blank)` answered `select 1` (and, after enough scans, the blocked
   note instead). Corpus ranks
   unchanged. 317 tests.
+  **Blind batch 13, scored once** (`tools/corpus_b13.py`, 16 boxes + 4
+  controls, HTB 2019-2026, PG Practice, VulnHub): top-3 3/13 (#1 2:
+  dc-1, dc-3; outbound #3), scan-visible 3/9, versions 28/42, creds 0/22
+  (box-specific passwords, as expected). Three of the misses the corpus
+  could never score: zino, active and spectra get their creds from a null
+  SMB share or a directory listing, which the loot stage reads live but the
+  offline evaluator cannot replay. The scan-visible misses, each general:
+  Confluence 7.13.6 is read on flu but CVE-2022-26134 sits at 8 as
+  `unverified` - the version never reached a CPE NVD files Confluence
+  under; Roundcube's `rcversion 10610` (= 1.6.10) and a Next.js chunk's
+  `15.2.2` are version encodings the readers do not know; Grav with no
+  version shown ranks Apache's 2024 mod_rewrite CVEs over the Grav
+  scheduler write (astronaut 47). Seen batches are now B8-B13.
 
 ## Limitations / honesty
 

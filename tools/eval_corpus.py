@@ -436,6 +436,10 @@ if "--with-b12" in sys.argv:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from corpus_b12 import BOXES_B12                             # noqa: E402
     BOXES = BOXES + BOXES_B12
+if "--with-b13" in sys.argv:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from corpus_b13 import BOXES_B13                             # noqa: E402
+    BOXES = BOXES + BOXES_B13
 if "--with-b11" in sys.argv:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from corpus_b11 import BOXES_B11                             # noqa: E402
@@ -523,7 +527,7 @@ def main():
     checks_out = []
     # findings produced per engine pass, [blind boxes, tuned boxes]
     fired: dict = collections.defaultdict(lambda: [0, 0])
-    blind = lambda n: n.startswith(("B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "H ", "R ", "L "))
+    blind = lambda n: n.startswith(("B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B13", "H ", "R ", "L "))
     for box in BOXES:
         name, expect, svcs = box[:3]
         check = box[3] if len(box) > 3 else {}
@@ -591,6 +595,7 @@ def main():
                         ("batch 10 (hold-out: scored once, after the evidence miner)", lambda n: n.startswith("B10")),
                         ("batch 11 (hold-out: scored once, after the matching round)", lambda n: n.startswith("B11")),
                         ("batch 12 (hold-out: scored once, after the reading-and-chain round)", lambda n: n.startswith("B12")),
+                        ("batch 13 (hold-out: scored once, after the loot round)", lambda n: n.startswith("B13")),
                         ("your lab scans (local, real XML)", lambda n: n.startswith("L ")),
                         ("header boxes", lambda n: n.startswith("H ")),
                         ("real scans", lambda n: n.startswith("R "))):
@@ -604,7 +609,7 @@ def main():
 
     # which pass found the foothold, and how much each pass produces: a pass
     # that fires a lot and never finds a foothold on blind boxes is dead weight
-    print("\nper engine pass (blind = B5-B12, H, R, L boxes; tuned = B1-B4):")
+    print("\nper engine pass (blind = B5-B13, H, R, L boxes; tuned = B1-B4):")
     print(f"  {'pass':8} {'foothold top3 blind':>20} {'any rank blind':>15} {'top3 tuned':>11} {'findings blind':>15} {'tuned':>7}")
     passes = sorted(set(list(fired) + [r[3] for r in rows if r[3]]))
     for ps in passes:
@@ -659,7 +664,7 @@ def _fingerprint_from_pages(s, pages, headers):
     from smap.fingerprint import web
     from smap.fingerprint import apps as _apps
 
-    def fake(url, host=""):
+    def fake(url, host="", **_kw):
         u = urllib.parse.urlsplit(url)
         path = u.path + ("?" + u.query if u.query else "")
         keys = ([f"{u.scheme}://{host}{path}", f"http://{host}{path}", f"https://{host}{path}",
